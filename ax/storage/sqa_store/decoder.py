@@ -1408,7 +1408,7 @@ class Decoder:
 
     def _scalarized_outcome_constraint_from_sqa(
         self, metric: Metric, metric_sqa: SQAMetric
-    ) -> ScalarizedOutcomeConstraint:
+    ) -> OutcomeConstraint:
         if (
             metric_sqa.bound is None
             or metric_sqa.op is None
@@ -1425,6 +1425,17 @@ class Decoder:
             fallback_function=_get_scalarized_outcome_constraint_children_metrics,
             metric_type_name="Scalarized OutcomeConstraint",
         )
+
+        expression = (metric_sqa.properties or {}).get("expression")
+        if isinstance(expression, str):
+            constraint = OutcomeConstraint(
+                expression=expression,
+                metric_name_to_signature={
+                    child.name: child.signature for child in metrics_sqa_children
+                },
+            )
+            constraint.db_id = metric_sqa.id
+            return constraint
 
         # Extracting metric and weight for each child
         metrics, weights = zip(
