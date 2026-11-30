@@ -1374,6 +1374,31 @@ class SQAStoreTest(TestCase):
         loaded_experiment = load_experiment(experiment.name)
         self.assertEqual(experiment, loaded_experiment)
 
+    def test_weighted_outcome_constraint_sql_roundtrip(self) -> None:
+        """SQL preserves modern constraint expressions, weights, and signatures."""
+        expression = "2 * cost - latency <= 10"
+        experiment = get_experiment_with_batch_trial()
+        experiment.add_tracking_metric(
+            Metric(name="cost", signature_override="canonical_cost")
+        )
+        experiment.add_tracking_metric(Metric(name="latency"))
+        constraint = OutcomeConstraint(
+            expression=expression,
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        config = none_throws(experiment.optimization_config)
+        config.outcome_constraints = [constraint]
+        save_experiment(experiment)
+
+        loaded = load_experiment(experiment.name)
+        (loaded_constraint,) = none_throws(
+            loaded.optimization_config
+        ).outcome_constraints
+        self.assertEqual(loaded_constraint.expression, expression)
+        self.assertEqual(loaded_constraint.metric_weights, constraint.metric_weights)
+        self.assertEqual(loaded_constraint.op, constraint.op)
+        self.assertEqual(loaded_constraint.bound, constraint.bound)
+
     def test_experiment_pruning_target_arm(self) -> None:
         experiment = get_experiment_with_batch_trial()
         pruning_target_parameterization = next(
