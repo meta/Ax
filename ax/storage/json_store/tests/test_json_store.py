@@ -1008,12 +1008,12 @@ class JSONStoreTest(TestCase):
         # small means / SEMs into 0.0 and dropped digits of larger ones.
         df = pd.DataFrame(
             {
-                "trial_index": [0, 0],
-                "arm_name": ["0_0", "0_0"],
-                "metric_name": ["tiny", "regular"],
-                "metric_signature": ["tiny", "regular"],
-                "mean": [1.23456789e-12, 0.123456789012],
-                "sem": [3.3e-13, 0.5],
+                "trial_index": [0, 0, 0],
+                "arm_name": ["0_0", "0_0", "0_0"],
+                "metric_name": ["tiny", "regular", "nano"],
+                "metric_signature": ["tiny", "regular", "nano"],
+                "mean": [1.23456789e-12, 0.123456789012, 3.456789e-9],
+                "sem": [3.3e-13, 0.5, 0.5],
             }
         )
         data_json = object_to_json(
@@ -1031,6 +1031,7 @@ class JSONStoreTest(TestCase):
         self.assertAlmostEqual(
             loaded_df.loc["tiny", "mean"], 1.23456789e-12, delta=1e-15
         )
+        self.assertAlmostEqual(loaded_df.loc["nano", "mean"], 3.456789e-9, delta=1e-15)
         self.assertAlmostEqual(loaded_df.loc["tiny", "sem"], 3.3e-13, delta=1e-15)
         self.assertAlmostEqual(
             loaded_df.loc["regular", "mean"], 0.123456789012, delta=1e-14
