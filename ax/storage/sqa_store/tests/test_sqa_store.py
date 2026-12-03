@@ -35,6 +35,7 @@ from ax.core.auxiliary import (
     AuxiliaryExperimentPurpose,
     TransferLearningMetadata,
 )
+from ax.core.data import Data
 from ax.core.experiment import Experiment
 from ax.core.experiment_status import ExperimentStatus
 from ax.core.generator_run import GeneratorRun
@@ -98,7 +99,6 @@ from ax.storage.sqa_store.db import (
     session_context,
     session_scope,
 )
-from ax.core.data import Data
 from ax.storage.sqa_store.decoder import Decoder
 from ax.storage.sqa_store.delete import delete_experiment, delete_generation_strategy
 from ax.storage.sqa_store.encoder import Encoder
