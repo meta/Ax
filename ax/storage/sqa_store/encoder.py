@@ -1183,7 +1183,9 @@ class Encoder:
         # pyre-fixme[29]: `SQAData` is not a function.
         return data_class(
             id=data.db_id,
-            data_json=data.full_df.to_json(),
+            # pandas' default double_precision (10 decimals) zeroes small floats;
+            # 15 is its maximum.
+            data_json=data.full_df.to_json(double_precision=15),
             time_created=timestamp,
             trial_index=trial_index,
             structure_metadata_json=json.dumps(

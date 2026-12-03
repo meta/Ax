@@ -35,6 +35,7 @@ from ax.core.auxiliary import (
     AuxiliaryExperimentPurpose,
     TransferLearningMetadata,
 )
+from ax.core.data import Data
 from ax.core.experiment import Experiment
 from ax.core.experiment_status import ExperimentStatus
 from ax.core.generator_run import GeneratorRun
@@ -209,6 +210,25 @@ class SQAStoreTest(TestCase):
             get_range_parameter(),  # w
             get_range_parameter2(),  # x
         ]
+
+    def test_data_round_trip_keeps_small_metric_values(self) -> None:
+        # pandas' default ``double_precision`` of 10 decimals zeroed small values.
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0],
+                "arm_name": ["0_0", "0_0"],
+                "metric_name": ["tiny", "nano"],
+                "metric_signature": ["tiny", "nano"],
+                "mean": [1.23456789e-12, 3.456789e-9],
+                "sem": [3.3e-13, 0.5],
+            }
+        )
+        config = SQAConfig()
+        sqa_data = Encoder(config).data_to_sqa(Data(df=df), trial_index=0, timestamp=0)
+        loaded = Decoder(config).data_from_sqa(sqa_data).df.set_index("metric_name")
+        self.assertAlmostEqual(loaded.loc["tiny", "mean"], 1.23456789e-12, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["nano", "mean"], 3.456789e-9, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["tiny", "sem"], 3.3e-13, delta=1e-15)
 
     def test_creation_of_test_db(self) -> None:
         init_test_engine_and_session_factory(tier_or_path=":memory:", force_init=True)

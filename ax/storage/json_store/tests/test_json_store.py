@@ -1098,6 +1098,40 @@ class JSONStoreTest(TestCase):
             )
             self.assertIsInstance(data, Data)
 
+    def test_encode_decode_data_keeps_small_metric_values(self) -> None:
+        # pandas' default ``double_precision`` of 10 decimal places turned
+        # small means / SEMs into 0.0 and dropped digits of larger ones.
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0, 0],
+                "arm_name": ["0_0", "0_0", "0_0"],
+                "metric_name": ["tiny", "regular", "nano"],
+                "metric_signature": ["tiny", "regular", "nano"],
+                "mean": [1.23456789e-12, 0.123456789012, 3.456789e-9],
+                "sem": [3.3e-13, 0.5, 0.5],
+            }
+        )
+        data_json = object_to_json(
+            Data(df=df),
+            encoder_registry=CORE_ENCODER_REGISTRY,
+            class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+        )
+        loaded = object_from_json(
+            data_json,
+            decoder_registry=CORE_DECODER_REGISTRY,
+            class_decoder_registry=CORE_CLASS_DECODER_REGISTRY,
+        )
+        self.assertIsInstance(loaded, Data)
+        loaded_df = loaded.df.set_index("metric_name")
+        self.assertAlmostEqual(
+            loaded_df.loc["tiny", "mean"], 1.23456789e-12, delta=1e-15
+        )
+        self.assertAlmostEqual(loaded_df.loc["nano", "mean"], 3.456789e-9, delta=1e-15)
+        self.assertAlmostEqual(loaded_df.loc["tiny", "sem"], 3.3e-13, delta=1e-15)
+        self.assertAlmostEqual(
+            loaded_df.loc["regular", "mean"], 0.123456789012, delta=1e-14
+        )
+
     def test_EncodeDecodeNumpy(self) -> None:
         arr = np.array([[1, 2, 3], [4, 5, 6]])
         self.assertTrue(
