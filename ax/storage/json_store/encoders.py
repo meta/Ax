@@ -203,6 +203,8 @@ def range_parameter_to_dict(parameter: RangeParameter) -> dict[str, Any]:
         "digits": parameter.digits,
         "is_fidelity": parameter.is_fidelity,
         "target_value": parameter.target_value,
+        "backfill_value": parameter.backfill_value,
+        "default_value": parameter.default_value,
     }
 
 
@@ -227,6 +229,8 @@ def choice_parameter_to_dict(parameter: ChoiceParameter) -> dict[str, Any]:
         "target_value": parameter.target_value,
         "dependents": parameter.dependents if parameter.is_hierarchical else None,
         "sort_values": parameter.sort_values,
+        "backfill_value": parameter.backfill_value,
+        "default_value": parameter.default_value,
     }
 
 
@@ -252,6 +256,8 @@ def fixed_parameter_to_dict(parameter: FixedParameter) -> dict[str, Any]:
         "is_fidelity": parameter.is_fidelity,
         "target_value": parameter.target_value,
         "dependents": parameter.dependents if parameter.is_hierarchical else None,
+        "backfill_value": parameter.backfill_value,
+        "default_value": parameter.default_value,
     }
 
 
