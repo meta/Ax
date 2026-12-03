@@ -56,9 +56,11 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
+from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
 from ax.core.parameter import ChoiceParameter, ParameterType
 from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.runner import Runner
+from ax.core.types import ComparisonOp
 from ax.exceptions.core import AxStorageWarning, UnsupportedError
 from ax.exceptions.storage import JSONDecodeError, JSONEncodeError
 from ax.generation_strategy.center_generation_node import CenterGenerationNode
@@ -652,6 +654,99 @@ class JSONStoreTest(TestCase):
                     )
                 else:
                     raise e
+
+    def test_weighted_outcome_constraint_json_roundtrip(self) -> None:
+        """All OutcomeConstraints (single, multi-metric, and legacy subclasses)
+        serialize uniformly via expression and round-trip standalone and inside
+        an Experiment, while legacy JSON formats still decode.
+        """
+        expression = "2 * cost - latency <= 10"
+        cost = Metric(name="cost", signature_override="canonical_cost")
+        latency = Metric(name="latency")
+        expr_constraint = OutcomeConstraint(
+            expression=expression,
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        legacy_constraint = ScalarizedOutcomeConstraint(
+            metrics=[cost, latency],
+            weights=[0.3, 0.7],
+            op=ComparisonOp.GEQ,
+            bound=-5.0,
+            relative=False,
+        )
+
+        # Standalone round-trips serialize uniformly as OutcomeConstraint.
+        for constraint in (expr_constraint, legacy_constraint):
+            with self.subTest(expression=constraint.expression):
+                encoded = json.loads(json.dumps(object_to_json(constraint)))
+                self.assertEqual(encoded["__type"], "OutcomeConstraint")
+                self.assertIn("expression", encoded)
+                decoded = object_from_json(encoded)
+                self.assertIs(type(decoded), OutcomeConstraint)
+                self.assertEqual(decoded, constraint)
+                self.assertEqual(
+                    dict(decoded.metric_weights), dict(constraint.metric_weights)
+                )
+                self.assertEqual(decoded.op, constraint.op)
+                self.assertEqual(decoded.bound, constraint.bound)
+                self.assertEqual(decoded.relative, constraint.relative)
+
+        # Experiment-level round-trip exercises `_build_opt_config_dict`.
+        experiment = get_experiment_with_batch_and_single_trial()
+        experiment.add_tracking_metric(cost)
+        experiment.add_tracking_metric(latency)
+        opt_config = none_throws(experiment.optimization_config)
+        opt_config.outcome_constraints = [expr_constraint, legacy_constraint]
+
+        encoded_exp = json.loads(json.dumps(object_to_json(experiment)))
+        decoded_exp = object_from_json(encoded_exp)
+        decoded_constraints = none_throws(
+            decoded_exp.optimization_config
+        ).outcome_constraints
+        self.assertEqual(decoded_constraints, [expr_constraint, legacy_constraint])
+        for expected, actual in zip(
+            [expr_constraint, legacy_constraint],
+            decoded_constraints,
+            strict=True,
+        ):
+            self.assertIs(type(actual), OutcomeConstraint)
+            self.assertEqual(dict(actual.metric_weights), dict(expected.metric_weights))
+            self.assertEqual(actual.op, expected.op)
+            self.assertEqual(actual.bound, expected.bound)
+            self.assertEqual(actual.relative, expected.relative)
+
+        # Legacy JSON payloads still decode cleanly.
+        legacy_payloads = [
+            {
+                "__type": "OutcomeConstraint",
+                "metric": object_to_json(cost),
+                "op": {"__type": "ComparisonOp", "name": "LEQ"},
+                "bound": 10.0,
+                "relative": False,
+            },
+            {
+                "__type": "ObjectiveThreshold",
+                "metric": object_to_json(latency),
+                "op": {"__type": "ComparisonOp", "name": "GEQ"},
+                "bound": 1.0,
+                "relative": False,
+            },
+            {
+                "__type": "ScalarizedOutcomeConstraint",
+                "metrics": [object_to_json(cost), object_to_json(latency)],
+                "weights": [2.0, -1.0],
+                "op": {"__type": "ComparisonOp", "name": "LEQ"},
+                "bound": 10.0,
+                "relative": False,
+            },
+        ]
+        for payload in legacy_payloads:
+            with self.subTest(legacy_type=payload["__type"]):
+                decoded = object_from_json(payload)
+                self.assertIsInstance(decoded, OutcomeConstraint)
+                reencoded = object_to_json(decoded)
+                self.assertEqual(reencoded["__type"], "OutcomeConstraint")
+                self.assertEqual(object_from_json(reencoded), decoded)
 
     def test_model_config_with_log10_roundtrip(self) -> None:
         config = ModelConfig(
