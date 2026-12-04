@@ -2270,16 +2270,27 @@ class Experiment(Base):
                 }
 
             for constraint in opt_config.all_constraints:
-                c_name = constraint.metric_names[0]
-                if c_name not in objective_threshold_names:
-                    if c_name in records:
+                if constraint.is_scalarized:
+                    for c_name in constraint.metric_names:
+                        if (
+                            c_name not in objective_threshold_names
+                            and c_name in records
+                        ):
+                            records[c_name][METRIC_DF_COLNAMES["goal"]] = "constrain"
+                        if c_name in records:
+                            records[c_name][METRIC_DF_COLNAMES["bound"]] = (
+                                constraint.expression
+                            )
+                else:
+                    c_name = constraint.metric_names[0]
+                    if c_name not in objective_threshold_names and c_name in records:
                         records[c_name][METRIC_DF_COLNAMES["goal"]] = "constrain"
-                op = ">= " if constraint.op == ComparisonOp.GEQ else "<= "
-                relative = "%" if constraint.relative else ""
-                if c_name in records:
-                    records[c_name][METRIC_DF_COLNAMES["bound"]] = (
-                        f"{op}{constraint.bound}{relative}"
-                    )
+                    op = ">= " if constraint.op == ComparisonOp.GEQ else "<= "
+                    relative = "%" if constraint.relative else ""
+                    if c_name in records:
+                        records[c_name][METRIC_DF_COLNAMES["bound"]] = (
+                            f"{op}{constraint.bound}{relative}"
+                        )
 
         for metric in self.tracking_metrics or []:
             records[metric.name][METRIC_DF_COLNAMES["goal"]] = "track"

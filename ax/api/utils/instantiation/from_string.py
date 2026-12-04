@@ -114,7 +114,10 @@ def optimization_config_from_string(
     # Ensure that outcome constraints are not placed on the objective metric
     objective_metric_names = set(objective.metric_names)
     for outcome_constraint in outcome_constraints or []:
-        if outcome_constraint.metric_names[0] in objective_metric_names:
+        if any(
+            metric_name in objective_metric_names
+            for metric_name in outcome_constraint.metric_names
+        ):
             raise UserInputError(
                 "Outcome constraints may not be placed on the objective metric "
                 f"except in the multi-objective case, found {objective_str} and "
