@@ -96,9 +96,16 @@ class OutcomeConstraintTest(TestCase):
             self.assertTrue(len(deprecation_warnings) > 0)
 
         self.assertEqual(oc.metric_names, ["foo"])
+        self.assertFalse(oc.is_scalarized)
         self.assertEqual(oc.op, ComparisonOp.GEQ)
         self.assertEqual(oc.bound, 0.0)
         self.assertTrue(oc.relative)
+
+        scalarized = OutcomeConstraint(
+            expression="2 * foo - bar <= 10",
+            metric_name_to_signature={"foo": "foo", "bar": "bar"},
+        )
+        self.assertTrue(scalarized.is_scalarized)
 
         # Cannot specify both expression and metric
         with self.assertRaisesRegex(UserInputError, "Cannot specify both"):

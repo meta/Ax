@@ -174,7 +174,7 @@ def _compute_sq_val(
     status quo values. For single-metric constraints, returns the status quo
     value for that metric.
     """
-    if len(c.metric_weights) > 1:
+    if c.is_scalarized:
         missing_metrics = {sig for sig, _ in c.metric_weights if sig not in f}
         if len(missing_metrics) > 0:
             raise DataRequiredError(
