@@ -8,17 +8,23 @@
 
 from copy import deepcopy
 
+import numpy as np
+import pandas as pd
 from ax.adapter.base import Adapter
 from ax.adapter.data_utils import (
     DataLoaderConfig,
     ExperimentData,
     extract_experiment_data,
 )
-from ax.adapter.transforms.objective_as_constraint import ObjectiveAsConstraint
+from ax.adapter.transforms.objective_as_constraint import (
+    _is_point_feasible,
+    ObjectiveAsConstraint,
+)
 from ax.core.arm import Arm
 from ax.core.experiment import Experiment
 from ax.core.metric import Metric
 from ax.core.objective import MultiObjective, Objective, ScalarizedObjective
+from ax.core.observation import ObservationData
 from ax.core.optimization_config import (
     MultiObjectiveOptimizationConfig,
     OptimizationConfig,
@@ -388,6 +394,94 @@ class ObjectiveAsConstraintTest(TestCase):
         original = deepcopy(experiment_data)
         result = t.transform_experiment_data(experiment_data)
         self.assertTrue(result.observation_data.equals(original.observation_data))
+
+    def test_missing_or_nan_constraint_metric_is_infeasible(self) -> None:
+        """Rows missing or with NaN constraint metrics must not count as feasible."""
+        abs_constraint = OutcomeConstraint(
+            expression="m2 >= 10.0",
+            metric_name_to_signature={"m2": "m2"},
+        )
+        rel_constraint = OutcomeConstraint(
+            expression="m2 >= 10.0 * baseline",
+            metric_name_to_signature={"m2": "m2"},
+        )
+        valid_row = pd.Series(
+            [1.0, 20.0],
+            index=pd.MultiIndex.from_tuples([("mean", "m1"), ("mean", "m2")]),
+        )
+        missing_row = pd.Series(
+            [1.0],
+            index=pd.MultiIndex.from_tuples([("mean", "m1")]),
+        )
+        nan_row = pd.Series(
+            [1.0, float("nan")],
+            index=pd.MultiIndex.from_tuples([("mean", "m1"), ("mean", "m2")]),
+        )
+        sq_missing_m2 = ObservationData(
+            metric_signatures=["m1"],
+            means=np.array([1.0]),
+            covariance=np.array([[0.1]]),
+        )
+        sq_nan_m2 = ObservationData(
+            metric_signatures=["m1", "m2"],
+            means=np.array([1.0, float("nan")]),
+            covariance=np.diag([0.1, 0.1]),
+        )
+
+        for label, row, constraints, sq_data in [
+            ("missing_metric", missing_row, [abs_constraint], None),
+            ("nan_metric", nan_row, [abs_constraint], None),
+            ("relative_no_sq", valid_row, [rel_constraint], None),
+            ("relative_sq_missing_metric", valid_row, [rel_constraint], sq_missing_m2),
+            ("relative_sq_nan_metric", valid_row, [rel_constraint], sq_nan_m2),
+        ]:
+            with self.subTest(case=label):
+                self.assertFalse(
+                    _is_point_feasible(
+                        row=row, constraints=constraints, sq_data=sq_data
+                    )
+                )
+
+        # End-to-end: an arm with NaN m2 alongside an infeasible SQ must still
+        # trigger ObjectiveAsConstraint, while an additional feasible arm keeps
+        # it as a no-op.
+        _, adapter, experiment_data = self._make_experiment_adapter_and_data(
+            observations=[[1.0, 0.5], [2.0, 5.0]],
+            constraint_bound=10.0,
+            constraint_op=ComparisonOp.GEQ,
+        )
+        obs_with_nan = experiment_data.observation_data.copy()
+        obs_with_nan.iloc[1, obs_with_nan.columns.get_loc(("mean", "m2"))] = float(
+            "nan"
+        )
+        t_nan_only = ObjectiveAsConstraint(
+            search_space=adapter._experiment.search_space,
+            experiment_data=ExperimentData(
+                arm_data=experiment_data.arm_data,
+                observation_data=obs_with_nan,
+            ),
+            adapter=adapter,
+        )
+        self.assertTrue(t_nan_only._should_add_constraint)
+
+        _, adapter_feas, exp_data_feas = self._make_experiment_adapter_and_data(
+            observations=[[1.0, 0.5], [2.0, 5.0], [3.0, 15.0]],
+            constraint_bound=10.0,
+            constraint_op=ComparisonOp.GEQ,
+        )
+        obs_feas_with_nan = exp_data_feas.observation_data.copy()
+        obs_feas_with_nan.iloc[1, obs_feas_with_nan.columns.get_loc(("mean", "m2"))] = (
+            float("nan")
+        )
+        t_with_feasible = ObjectiveAsConstraint(
+            search_space=adapter_feas._experiment.search_space,
+            experiment_data=ExperimentData(
+                arm_data=exp_data_feas.arm_data,
+                observation_data=obs_feas_with_nan,
+            ),
+            adapter=adapter_feas,
+        )
+        self.assertFalse(t_with_feasible._should_add_constraint)
 
 
 class ObjectiveAsConstraintScalarizedObjectiveTest(TestCase):

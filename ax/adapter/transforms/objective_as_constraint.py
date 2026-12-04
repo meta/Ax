@@ -273,7 +273,10 @@ def _is_point_feasible(
 ) -> bool:
     """Check if a single observation satisfies all outcome constraints.
 
-    Uses the mean values of the observations to check feasibility.
+    Uses the mean values of the observations to check feasibility. If any
+    constrained metric is missing or NaN (or, for a relative constraint,
+    ``sq_data`` is unavailable or missing/NaN for that metric), feasibility
+    cannot be verified and the point is treated as infeasible (``False``).
 
     Args:
         row: A row from the observation_data DataFrame, with multi-indexed
@@ -281,8 +284,7 @@ def _is_point_feasible(
         constraints: The outcome constraints to check against. May be
             absolute or relative.
         sq_data: Status quo observation data, required for evaluating
-            relative constraints. If None and a relative constraint is
-            encountered, the constraint is skipped.
+            relative constraints.
 
     Returns:
         True if the point satisfies all constraints, False otherwise.
@@ -292,23 +294,25 @@ def _is_point_feasible(
         try:
             mean_val = row["mean", metric_sig]
         except KeyError:
-            continue
+            return False
 
         if pd.isna(mean_val):
-            continue
+            return False
 
         # Compute the effective bound.
         if constraint.relative:
             # Relative constraint: bound is a percentage of the status quo.
             if sq_data is None:
                 # Can't evaluate relative constraint without status quo.
-                continue
+                return False
             try:
                 sq_idx = sq_data.metric_signatures.index(metric_sig)
                 sq_val = sq_data.means[sq_idx]
             except (ValueError, IndexError):
                 # Status quo doesn't have this metric.
-                continue
+                return False
+            if pd.isna(sq_val):
+                return False
             # Relative bound: sq_val * (1 + bound/100) for GEQ,
             # sq_val * (1 + bound/100) for LEQ.
             bound = sq_val * (1 + constraint.bound / 100.0)
