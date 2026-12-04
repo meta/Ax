@@ -1215,8 +1215,7 @@ def feasible_hypervolume(
             raise ValueError(
                 "Benchmark aggregation does not support relative constraints"
             )
-        oc_sig = oc.metric_signatures[0]
-        g = values[oc_sig]
+        g = np.sum([weight * values[sig] for sig, weight in oc.metric_weights], axis=0)
         feas = g <= oc.bound if oc.op == ComparisonOp.LEQ else g >= oc.bound
         f_vals[~feas] = obj_thresholds
 
