@@ -392,7 +392,7 @@ class ScalarizedOutcomeConstraintTest(TestCase):
             ]
             self.assertTrue(len(deprecation_warnings) > 0)
 
-        self.assertEqual(soc.weights, self.weights)
+        self.assertEqual([w for _, w in soc.metric_weights], self.weights)
         self.assertEqual(sorted(soc.metric_names), ["m1", "m2", "m3"])
         self.assertEqual(soc.op, ComparisonOp.GEQ)
         self.assertEqual(soc.bound, 0.0)
@@ -405,13 +405,19 @@ class ScalarizedOutcomeConstraintTest(TestCase):
                 op=ComparisonOp.LEQ,
                 bound=0,
             )
-        self.assertEqual(soc.weights, [0.5, 0.5])
+        self.assertEqual([w for _, w in soc.metric_weights], [0.5, 0.5])
 
     def test_WeightMismatchRaises(self) -> None:
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "Length of weights"):
             ScalarizedOutcomeConstraint(
                 metrics=self.metrics,
                 weights=[0.2, 0.8],
+                op=ComparisonOp.LEQ,
+                bound=0,
+            )
+        with self.assertRaisesRegex(UserInputError, "At least one metric is required"):
+            ScalarizedOutcomeConstraint(
+                metrics=[],
                 op=ComparisonOp.LEQ,
                 bound=0,
             )
@@ -455,8 +461,8 @@ class ScalarizedOutcomeConstraintTest(TestCase):
         cloned = soc.clone()
         self.assertEqual(soc, cloned)
         self.assertIsNot(soc, cloned)
-        self.assertIsInstance(cloned, ScalarizedOutcomeConstraint)
-        self.assertEqual(cloned.weights, self.weights)
+        self.assertIs(type(cloned), OutcomeConstraint)
+        self.assertEqual([w for _, w in cloned.metric_weights], self.weights)
 
     def test_Repr(self) -> None:
         with warnings.catch_warnings(record=True):
@@ -468,7 +474,7 @@ class ScalarizedOutcomeConstraintTest(TestCase):
                 bound=0,
             )
         repr_str = str(soc)
-        self.assertTrue(repr_str.startswith("ScalarizedOutcomeConstraint("))
+        self.assertTrue(repr_str.startswith("OutcomeConstraint("))
         self.assertIn(">=", repr_str)
 
     def test_IsInstance(self) -> None:
@@ -480,5 +486,4 @@ class ScalarizedOutcomeConstraintTest(TestCase):
                 op=ComparisonOp.GEQ,
                 bound=0,
             )
-        self.assertIsInstance(soc, OutcomeConstraint)
-        self.assertIsInstance(soc, ScalarizedOutcomeConstraint)
+        self.assertIs(type(soc), OutcomeConstraint)

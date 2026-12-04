@@ -39,7 +39,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -696,10 +696,7 @@ class Encoder:
         experiment_metrics: dict[str, Metric] | None = None,
     ) -> SQAMetric:
         """Convert Ax OutcomeConstraint to SQLAlchemy."""
-        if (
-            isinstance(outcome_constraint, ScalarizedOutcomeConstraint)
-            or len(outcome_constraint.metric_names) > 1
-        ):
+        if outcome_constraint.is_scalarized:
             return self.scalarized_outcome_constraint_to_sqa(
                 outcome_constraint=outcome_constraint,
                 experiment_metrics=experiment_metrics,
@@ -769,11 +766,6 @@ class Encoder:
                 )
             )
 
-        parent_properties = (
-            {}
-            if isinstance(outcome_constraint, ScalarizedOutcomeConstraint)
-            else {"expression": outcome_constraint.expression}
-        )
         parent_metric_cls = cast(SQAMetric, self.config.class_to_sqa_class[Metric])
         parent_metric = parent_metric_cls(  # pyre-ignore[29]: `SQAMetric` not a func.
             id=outcome_constraint.db_id,
@@ -784,7 +776,7 @@ class Encoder:
             bound=outcome_constraint.bound,
             op=outcome_constraint.op,
             relative=outcome_constraint.relative,
-            properties=parent_properties,
+            properties={"expression": outcome_constraint.expression},
             scalarized_outcome_constraint_children_metrics=children_metrics,
         )
         return parent_metric

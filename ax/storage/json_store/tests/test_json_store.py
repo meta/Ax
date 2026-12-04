@@ -402,7 +402,7 @@ TEST_CASES: list[tuple[str, Callable[..., Any]]] = [
     ("ParameterConstraint", get_equality_parameter_constraint),
     ("RangeParameter", get_range_parameter),
     ("ScalarizedObjective", get_scalarized_objective),
-    ("ScalarizedOutcomeConstraint", get_scalarized_outcome_constraint),
+    ("OutcomeConstraint", get_scalarized_outcome_constraint),
     ("OrchestratorOptions", get_default_orchestrator_options),
     ("OrchestratorOptions", get_orchestrator_options_batch_trial),
     ("SearchSpace", get_search_space),
@@ -656,7 +656,7 @@ class JSONStoreTest(TestCase):
                     raise e
 
     def test_weighted_outcome_constraint_json_roundtrip(self) -> None:
-        """All OutcomeConstraints (single, multi-metric, and legacy subclasses)
+        """All OutcomeConstraints (single, multi-metric, and legacy factory)
         serialize uniformly via expression and round-trip standalone and inside
         an Experiment, while legacy JSON formats still decode.
         """
@@ -715,7 +715,8 @@ class JSONStoreTest(TestCase):
             self.assertEqual(actual.bound, expected.bound)
             self.assertEqual(actual.relative, expected.relative)
 
-        # Legacy JSON payloads still decode cleanly.
+        # Legacy JSON payloads still decode cleanly; ScalarizedOutcomeConstraint
+        # decodes directly to OutcomeConstraint.
         legacy_payloads = [
             {
                 "__type": "OutcomeConstraint",
@@ -741,9 +742,12 @@ class JSONStoreTest(TestCase):
             },
         ]
         for payload in legacy_payloads:
-            with self.subTest(legacy_type=payload["__type"]):
+            legacy_type = payload["__type"]
+            with self.subTest(legacy_type=legacy_type):
                 decoded = object_from_json(payload)
                 self.assertIsInstance(decoded, OutcomeConstraint)
+                if legacy_type == "ScalarizedOutcomeConstraint":
+                    self.assertIs(type(decoded), OutcomeConstraint)
                 reencoded = object_to_json(decoded)
                 self.assertEqual(reencoded["__type"], "OutcomeConstraint")
                 self.assertEqual(object_from_json(reencoded), decoded)
