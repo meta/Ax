@@ -234,6 +234,20 @@ class OutcomeConstraintTest(TestCase):
         self.assertEqual(oc3.bound, 0.0)
         self.assertTrue(oc3.relative)
 
+    def test_metric_name_to_weight(self) -> None:
+        """metric_name_to_weight maps metric names (not signatures) to weights."""
+        single = OutcomeConstraint(
+            expression="cost <= 5",
+            metric_name_to_signature={"cost": "canonical_cost"},
+        )
+        self.assertEqual(single.metric_name_to_weight, {"cost": 1.0})
+
+        weighted = OutcomeConstraint(
+            expression="2 * cost - 0.5 * latency <= 10",
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        self.assertEqual(weighted.metric_name_to_weight, {"cost": 2.0, "latency": -0.5})
+
 
 class ObjectiveThresholdTest(TestCase):
     def setUp(self) -> None:

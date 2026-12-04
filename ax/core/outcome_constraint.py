@@ -206,6 +206,11 @@ class OutcomeConstraint(SortableBase):
         return [(mapping[name], w) for name, w in self._parsed[0]]
 
     @property
+    def metric_name_to_weight(self) -> dict[str, float]:
+        """Mapping from metric names to their scalarization weights."""
+        return dict(self._parsed[0])
+
+    @property
     def op(self) -> ComparisonOp:
         """Get the comparison operator."""
         return self._parsed[1]
