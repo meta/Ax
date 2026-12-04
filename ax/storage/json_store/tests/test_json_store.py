@@ -2260,6 +2260,51 @@ class JSONStoreTest(TestCase):
             )
         )
 
+    def test_parameter_backfill_and_default_value_round_trip(self) -> None:
+        """``backfill_value`` and ``default_value`` (set when a parameter is
+        disabled) must survive a JSON round trip for range, choice and fixed
+        parameters."""
+        from ax.core.parameter import FixedParameter, RangeParameter
+
+        parameters = [
+            RangeParameter(
+                name="r",
+                parameter_type=ParameterType.FLOAT,
+                lower=0.0,
+                upper=1.0,
+                backfill_value=0.25,
+                default_value=0.5,
+            ),
+            ChoiceParameter(
+                name="c",
+                parameter_type=ParameterType.STRING,
+                values=["a", "b"],
+                backfill_value="a",
+                default_value="b",
+            ),
+            FixedParameter(
+                name="f",
+                parameter_type=ParameterType.INT,
+                value=3,
+                backfill_value=3,
+                default_value=3,
+            ),
+        ]
+        for parameter in parameters:
+            with self.subTest(parameter=parameter.name):
+                loaded = object_from_json(
+                    object_to_json(
+                        parameter,
+                        encoder_registry=CORE_ENCODER_REGISTRY,
+                        class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+                    ),
+                    decoder_registry=CORE_DECODER_REGISTRY,
+                    class_decoder_registry=CORE_CLASS_DECODER_REGISTRY,
+                )
+                self.assertEqual(loaded.backfill_value, parameter.backfill_value)
+                self.assertEqual(loaded.default_value, parameter.default_value)
+                self.assertTrue(loaded.is_disabled)
+
     def test_arm_parameter_values_cast_to_parameter_type(self) -> None:
         """Test that arm parameter values are cast to the appropriate type on load."""
         from ax.core.arm import Arm
