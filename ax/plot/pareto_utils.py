@@ -488,11 +488,12 @@ def _validate_outcome_constraints(
     objective_metrics = [primary_objective.name, secondary_objective.name]
     if outcome_constraints is not None:
         for oc in outcome_constraints:
-            if oc.metric_names[0] in objective_metrics:
-                raise ValueError(
-                    "Metric `{metric_name}` occurs in both outcome constraints "
-                    "and objectives".format(metric_name=oc.metric_names[0])
-                )
+            for metric_name in oc.metric_names:
+                if metric_name in objective_metrics:
+                    raise ValueError(
+                        "Metric `{metric_name}` occurs in both outcome constraints "
+                        "and objectives".format(metric_name=metric_name)
+                    )
 
 
 def _build_scalarized_optimization_config(

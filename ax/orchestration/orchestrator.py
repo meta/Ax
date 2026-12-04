@@ -1225,7 +1225,9 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
 
                 if is_infeasible:
                     constraint_descriptions = [
-                        f"{c.metric_names[0]} {c.op.name} {c.bound}"
+                        c.expression
+                        if c.is_scalarized
+                        else f"{c.metric_names[0]} {c.op.name} {c.bound}"
                         for c in optimization_config.outcome_constraints
                     ]
                     error_msg = (
