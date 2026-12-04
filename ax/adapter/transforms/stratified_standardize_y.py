@@ -226,7 +226,7 @@ class StratifiedStandardizeY(Transform):
                     "StratifiedStandardizeY transform does not support relative "
                     f"constraint {c}"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 # Transform \sum (wi * yi) <= C to
                 # \sum (wi * si * zi) <= C - \sum (wi * mu_i)
@@ -312,7 +312,7 @@ class StratifiedStandardizeY(Transform):
                 raise ValueError(
                     "StratifiedStandardizeY does not support relative constraints"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 # Untransform \sum (wi * si * zi) <= C' back to \sum (wi * yi) <= C
                 # where C' = C - \sum (wi * mu_i) and weights were multiplied by si.
