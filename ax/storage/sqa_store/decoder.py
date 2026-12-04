@@ -44,11 +44,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import (
-    ObjectiveThreshold,
-    OutcomeConstraint,
-    ScalarizedOutcomeConstraint,
-)
+from ax.core.outcome_constraint import ObjectiveThreshold, OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -61,7 +57,7 @@ from ax.core.runner import Runner
 from ax.core.search_space import SearchSpace
 from ax.core.trial import Trial
 from ax.core.trial_status import TrialStatus
-from ax.core.types import TModelPredict, TModelPredictArm
+from ax.core.types import ComparisonOp, TModelPredict, TModelPredictArm
 from ax.exceptions.storage import JSONDecodeError, SQADecodeError
 from ax.generation_strategy.generation_strategy import GenerationStrategy
 from ax.storage.json_store.decoder import _DEPRECATED_GENERATOR_KWARGS, object_from_json
@@ -93,6 +89,7 @@ from ax.storage.utils import (
 )
 from ax.utils.common.constants import Keys
 from ax.utils.common.logger import get_logger
+from ax.utils.common.sympy import build_constraint_expression_str
 from pandas import read_json
 from pyre_extensions import assert_is_instance, none_throws
 from sqlalchemy.orm.exc import DetachedInstanceError
@@ -1427,35 +1424,27 @@ class Decoder:
         )
 
         expression = (metric_sqa.properties or {}).get("expression")
-        if isinstance(expression, str):
-            constraint = OutcomeConstraint(
-                expression=expression,
-                metric_name_to_signature={
-                    child.name: child.signature for child in metrics_sqa_children
-                },
+        if not isinstance(expression, str):
+            expression = build_constraint_expression_str(
+                metric_weights=[
+                    (
+                        child.name,
+                        float(none_throws(child.scalarized_outcome_constraint_weight)),
+                    )
+                    for child in metrics_sqa_children
+                ],
+                op=">=" if metric_sqa.op == ComparisonOp.GEQ else "<=",
+                bound=float(metric_sqa.bound),
+                relative=metric_sqa.relative,
             )
-            constraint.db_id = metric_sqa.id
-            return constraint
-
-        # Extracting metric and weight for each child
-        metrics, weights = zip(
-            *[
-                (
-                    self._metric_from_sqa_util(child),
-                    child.scalarized_outcome_constraint_weight,
-                )
-                for child in metrics_sqa_children
-            ]
+        constraint = OutcomeConstraint(
+            expression=expression,
+            metric_name_to_signature={
+                child.name: child.signature for child in metrics_sqa_children
+            },
         )
-        scalarized_outcome_constraint = ScalarizedOutcomeConstraint(
-            metrics=list(metrics),
-            weights=list(weights),
-            bound=float(none_throws(metric_sqa.bound)),
-            op=none_throws(metric_sqa.op),
-            relative=none_throws(metric_sqa.relative),
-        )
-        scalarized_outcome_constraint.db_id = metric_sqa.id
-        return scalarized_outcome_constraint
+        constraint.db_id = metric_sqa.id
+        return constraint
 
     def _objective_threshold_from_sqa(
         self, metric: Metric, metric_sqa: SQAMetric

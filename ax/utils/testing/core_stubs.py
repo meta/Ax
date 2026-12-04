@@ -2194,7 +2194,7 @@ def get_outcome_constraint(
     )
 
 
-def get_scalarized_outcome_constraint() -> ScalarizedOutcomeConstraint:
+def get_scalarized_outcome_constraint() -> OutcomeConstraint:
     return ScalarizedOutcomeConstraint(
         metrics=[Metric(name="oc_m3"), Metric(name="oc_m4")],
         weights=[0.2, 0.8],

@@ -315,66 +315,36 @@ class ObjectiveThreshold(OutcomeConstraint):
         return f"ObjectiveThreshold({self._expression_str})"
 
 
-class ScalarizedOutcomeConstraint(OutcomeConstraint):
-    """*Deprecated.* Use ``OutcomeConstraint`` with a scalarized expression.
+def ScalarizedOutcomeConstraint(
+    metrics: list[Metric],
+    op: ComparisonOp,
+    bound: float,
+    relative: bool = True,
+    weights: list[float] | None = None,
+) -> OutcomeConstraint:
+    """Deprecated constructor for an expression-backed weighted constraint."""
+    warnings.warn(
+        "ScalarizedOutcomeConstraint is deprecated. Use OutcomeConstraint "
+        "with a scalarized expression instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    if not metrics:
+        raise UserInputError("At least one metric is required")
+    if weights is None:
+        weights = [1.0 / len(metrics)] * len(metrics)
+    elif len(weights) != len(metrics):
+        raise ValueError("Length of weights must equal length of metrics")
 
-    Example::
-
-        # Old
-        ScalarizedOutcomeConstraint(
-            metrics=[m1, m2], op=ComparisonOp.LEQ, bound=10,
-            weights=[2.0, 3.0],
-        )
-        # New
-        OutcomeConstraint(expression="2.0*m1 + 3.0*m2 <= 10", relative=False)
-    """
-
-    def __init__(
-        self,
-        metrics: list[Metric],
-        op: ComparisonOp,
-        bound: float,
-        relative: bool = True,
-        weights: list[float] | None = None,
-    ) -> None:
-        warnings.warn(
-            "ScalarizedOutcomeConstraint is deprecated. Use OutcomeConstraint "
-            "with a scalarized expression instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        if weights is None:
-            weights = [1.0 / len(metrics)] * len(metrics)
-        elif len(weights) != len(metrics):
-            raise ValueError("Length of weights must equal length of metrics")
-
-        metric_weights = [(m.name, w) for m, w in zip(metrics, weights)]
-        expression = build_constraint_expression_str(
-            metric_weights=metric_weights,
+    return OutcomeConstraint(
+        expression=build_constraint_expression_str(
+            metric_weights=[(metric.name, w) for metric, w in zip(metrics, weights)],
             op=_op_to_str(op),
             bound=float(bound),
             relative=relative,
-        )
-        super().__init__(
-            expression=expression,
-            relative=relative,
-            metric_name_to_signature={m.name: m.signature for m in metrics},
-        )
-
-    @property
-    def weights(self) -> list[float]:
-        """Get the scalarization weights, derived from the expression."""
-        return [w for _, w in self.metric_weights]
-
-    def clone(self) -> ScalarizedOutcomeConstraint:
-        """Create a copy of this ScalarizedOutcomeConstraint."""
-        cloned = ScalarizedOutcomeConstraint.__new__(ScalarizedOutcomeConstraint)
-        cloned._expression_str = self._expression_str
-        cloned._metric_name_to_signature = self._metric_name_to_signature
-        return cloned
-
-    def __repr__(self) -> str:
-        return f"ScalarizedOutcomeConstraint({self._expression_str})"
+        ),
+        metric_name_to_signature={metric.name: metric.signature for metric in metrics},
+    )
 
 
 def _op_to_str(op: ComparisonOp) -> str:
