@@ -132,7 +132,7 @@ class LogY(Transform):
                     )
                 else:
                     new_expr = build_constraint_expression_str(
-                        metric_weights=c.metric_weights,
+                        metric_weights=list(c.metric_name_to_weight.items()),
                         op=">=" if c.op == ComparisonOp.GEQ else "<=",
                         bound=np.log(c.bound),
                         relative=c.relative,
@@ -170,12 +170,8 @@ class LogY(Transform):
                             f"got: {c.bound}."
                         )
                     else:
-                        metric_name_weights = [
-                            (name, w)
-                            for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                        ]
                         new_expr = build_constraint_expression_str(
-                            metric_weights=metric_name_weights,
+                            metric_weights=list(c.metric_name_to_weight.items()),
                             op=">=" if c.op == ComparisonOp.GEQ else "<=",
                             bound=np.log(c.bound),
                             relative=c.relative,
@@ -258,7 +254,7 @@ class LogY(Transform):
                 if c.relative:
                     raise ValueError("Unexpected relative transform.")
                 new_expr = build_constraint_expression_str(
-                    metric_weights=c.metric_weights,
+                    metric_weights=list(c.metric_name_to_weight.items()),
                     op=">=" if c.op == ComparisonOp.GEQ else "<=",
                     bound=np.exp(c.bound),
                     relative=c.relative,
