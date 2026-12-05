@@ -20,7 +20,7 @@ from ax.core.optimization_config import (
     MultiObjectiveOptimizationConfig,
     OptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.search_space import SearchSpace
 from ax.core.types import ComparisonOp
 from ax.generators.types import TConfig
@@ -73,7 +73,7 @@ class ObjectiveAsConstraint(Transform):
     no_op_for_experiment_data: bool = True
     _should_add_constraint: bool
     _objective_metrics_added: list[str]
-    _scalarized_objective_constraint_added: bool
+    _scalarized_objective_constraint_added: OutcomeConstraint | None
 
     def __init__(
         self,
@@ -91,7 +91,7 @@ class ObjectiveAsConstraint(Transform):
 
         self._should_add_constraint = False
         self._objective_metrics_added = []
-        self._scalarized_objective_constraint_added = False
+        self._scalarized_objective_constraint_added = None
         if adapter is None or adapter.status_quo is None:
             return
         if experiment_data is None or experiment_data.observation_data.empty:
@@ -192,9 +192,11 @@ class ObjectiveAsConstraint(Transform):
         # Get the objective to determine how to add constraints.
         objective = optimization_config.objective
 
-        # Handle ScalarizedObjective: create a single ScalarizedOutcomeConstraint
+        # For a scalarized objective, create a single weighted outcome constraint
         # with the bound equal to the status quo value of the scalarized objective.
-        if isinstance(objective, ScalarizedObjective):
+        if isinstance(objective, ScalarizedObjective) or (
+            objective.is_scalarized_objective
+        ):
             obj_metrics = none_throws(adapter or self.adapter)._experiment.get_metrics(
                 objective.metric_names
             )
@@ -206,16 +208,22 @@ class ObjectiveAsConstraint(Transform):
             # metric_weights are sign-encoded (negative = minimize direction).
             # With sign-encoded weights, "don't get worse than SQ" is always
             # GEQ: Σ(signed_wi * yi) >= Σ(signed_wi * sq_yi).
-            op = ComparisonOp.GEQ
-            new_constraint = ScalarizedOutcomeConstraint(
-                metrics=[m.clone() for m in obj_metrics],
-                weights=[w for _, w in objective.metric_weights],
-                op=op,
-                bound=float(scalarized_sq_value),
-                relative=False,
+            new_constraint = OutcomeConstraint(
+                expression=build_constraint_expression_str(
+                    metric_weights=[
+                        (metric.name, weight)
+                        for metric, (_, weight) in zip(
+                            obj_metrics, objective.metric_weights, strict=True
+                        )
+                    ],
+                    op=">=",
+                    bound=float(scalarized_sq_value),
+                    relative=False,
+                ),
+                metric_name_to_signature={m.name: m.signature for m in obj_metrics},
             )
             optimization_config._outcome_constraints.append(new_constraint)
-            self._scalarized_objective_constraint_added = True
+            self._scalarized_objective_constraint_added = new_constraint
             return optimization_config
 
         # Add a constraint for each objective at the status quo value.
@@ -251,19 +259,64 @@ class ObjectiveAsConstraint(Transform):
         outcome_constraints: list[OutcomeConstraint],
         fixed_features: ObservationFeatures | None = None,
     ) -> list[OutcomeConstraint]:
-        if self._scalarized_objective_constraint_added:
-            outcome_constraints = [
-                oc
-                for oc in outcome_constraints
-                if not isinstance(oc, ScalarizedOutcomeConstraint)
-            ]
+        added = self._scalarized_objective_constraint_added
+        if added is not None:
+            if any(oc is added for oc in outcome_constraints):
+                outcome_constraints = [
+                    oc for oc in outcome_constraints if oc is not added
+                ]
+            else:
+                removed = False
+                filtered: list[OutcomeConstraint] = []
+                for oc in outcome_constraints:
+                    if not removed and oc == added:
+                        removed = True
+                        continue
+                    filtered.append(oc)
+                outcome_constraints = filtered
         if self._objective_metrics_added:
             outcome_constraints = [
                 oc
                 for oc in outcome_constraints
-                if oc.metric_signatures[0] not in self._objective_metrics_added
+                if oc.is_scalarized
+                or oc.metric_signatures[0] not in self._objective_metrics_added
             ]
         return outcome_constraints
+
+
+def _evaluate_constraint_mean_and_bound(
+    row: pd.Series,
+    constraint: OutcomeConstraint,
+    sq_data: ObservationData | None,
+) -> tuple[float, float] | None:
+    """Compute ``(mean_val, effective_bound)`` for a constraint, or ``None`` if
+    required observation or status-quo data is unavailable.
+    """
+    if constraint.relative and sq_data is None:
+        return None
+    mean_val = 0.0
+    sq_val = 0.0
+    for metric_sig, weight in constraint.metric_weights:
+        try:
+            val = row["mean", metric_sig]
+        except KeyError:
+            return None
+        if pd.isna(val):
+            return None
+        mean_val += weight * float(val)
+        if constraint.relative:
+            sq = none_throws(sq_data)
+            try:
+                sq_idx = sq.metric_signatures.index(metric_sig)
+            except (ValueError, IndexError):
+                return None
+            sq_val += weight * float(sq.means[sq_idx])
+    bound = (
+        sq_val * (1 + constraint.bound / 100.0)
+        if constraint.relative
+        else constraint.bound
+    )
+    return mean_val, bound
 
 
 def _is_point_feasible(
@@ -288,38 +341,16 @@ def _is_point_feasible(
         True if the point satisfies all constraints, False otherwise.
     """
     for constraint in constraints:
-        metric_sig = constraint.metric_signatures[0]
-        try:
-            mean_val = row["mean", metric_sig]
-        except KeyError:
+        evaluated = _evaluate_constraint_mean_and_bound(
+            row=row, constraint=constraint, sq_data=sq_data
+        )
+        if evaluated is None:
             continue
-
-        if pd.isna(mean_val):
-            continue
-
-        # Compute the effective bound.
-        if constraint.relative:
-            # Relative constraint: bound is a percentage of the status quo.
-            if sq_data is None:
-                # Can't evaluate relative constraint without status quo.
-                continue
-            try:
-                sq_idx = sq_data.metric_signatures.index(metric_sig)
-                sq_val = sq_data.means[sq_idx]
-            except (ValueError, IndexError):
-                # Status quo doesn't have this metric.
-                continue
-            # Relative bound: sq_val * (1 + bound/100) for GEQ,
-            # sq_val * (1 + bound/100) for LEQ.
-            bound = sq_val * (1 + constraint.bound / 100.0)
-        else:
-            bound = constraint.bound
-
+        mean_val, bound = evaluated
         if constraint.op == ComparisonOp.GEQ:
             if mean_val < bound:
                 return False
-        else:
-            if mean_val > bound:
-                return False
+        elif mean_val > bound:
+            return False
 
     return True

@@ -214,6 +214,46 @@ class LogYTransformTest(TestCase):
             str(cm.exception),
         )
 
+        # Multi-metric constraint involving a log-transformed metric fails even
+        # when the transformed metric is not first.
+        scalarized_with_m1 = OutcomeConstraint(
+            expression="m3 + m1 <= 5.0",
+            metric_name_to_signature={"m3": "m3", "m1": "m1"},
+        )
+        with self.assertRaisesRegex(
+            NotImplementedError, "LogY cannot be used for metric"
+        ):
+            tf.transform_optimization_config(
+                OptimizationConfig(
+                    objective=objective_m2,
+                    outcome_constraints=[scalarized_with_m1],
+                ),
+                None,
+                None,
+            )
+        with self.assertRaisesRegex(
+            ValueError, "LogY cannot untransform scalarized outcome constraint"
+        ):
+            tf.untransform_outcome_constraints([scalarized_with_m1])
+
+        # Multi-metric constraint on non-transformed metrics passes through.
+        scalarized_unrelated = OutcomeConstraint(
+            expression="m3 + m4 <= 5.0",
+            metric_name_to_signature={"m3": "m3", "m4": "m4"},
+        )
+        oc_unrelated = OptimizationConfig(
+            objective=objective_m2,
+            outcome_constraints=[scalarized_unrelated],
+        )
+        self.assertEqual(
+            tf.transform_optimization_config(deepcopy(oc_unrelated), None, None),
+            oc_unrelated,
+        )
+        self.assertEqual(
+            tf.untransform_outcome_constraints([scalarized_unrelated]),
+            [scalarized_unrelated],
+        )
+
     def test_TransformOptimizationConfigWithSignatureOverride(self) -> None:
         # The constraint expression uses the metric name, while the transform
         # is configured with the metric signature.
@@ -260,6 +300,34 @@ class LogYTransformTest(TestCase):
             metric=m1, bound=math.log(1.234), relative=False
         )
         self.assertEqual(oc_tf, oc)
+
+        # Scalarized objective threshold touching a log-transformed metric fails;
+        # one on unrelated metrics passes through.
+        scalarized_thresh_m1 = OutcomeConstraint(
+            expression="m3 + m1 >= 1.0",
+            metric_name_to_signature={"m3": "m3", "m1": "m1"},
+        )
+        with self.assertRaisesRegex(
+            NotImplementedError, "LogY cannot be used for metric"
+        ):
+            tf.transform_optimization_config(
+                MultiObjectiveOptimizationConfig(
+                    objective=mo, objective_thresholds=[scalarized_thresh_m1]
+                ),
+                None,
+                None,
+            )
+        scalarized_thresh_other = OutcomeConstraint(
+            expression="m2 + m3 <= 1.0",
+            metric_name_to_signature={"m2": "m2", "m3": "m3"},
+        )
+        oc_other = MultiObjectiveOptimizationConfig(
+            objective=mo, objective_thresholds=[scalarized_thresh_other]
+        )
+        self.assertEqual(
+            tf.transform_optimization_config(deepcopy(oc_other), None, None),
+            oc_other,
+        )
 
     def _base_test_transform_experiment_data(
         self,

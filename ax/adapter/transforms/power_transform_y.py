@@ -169,7 +169,7 @@ class PowerTransformY(Transform):
 
         new_outcome_constraints = []
         for c in optimization_config.outcome_constraints:
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 intersection = set(c_sigs) & set(self.metric_signatures)
                 if intersection:
@@ -191,12 +191,8 @@ class PowerTransformY(Transform):
                     else:
                         transform = self.power_transforms[c_sig].transform
                         new_bound = transform(np.array(c.bound, ndmin=2)).item()
-                        metric_name_weights = [
-                            (name, w)
-                            for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                        ]
                         new_expr = build_constraint_expression_str(
-                            metric_weights=metric_name_weights,
+                            metric_weights=list(c.metric_name_to_weight.items()),
                             op=">=" if c.op == ComparisonOp.GEQ else "<=",
                             bound=new_bound,
                             relative=c.relative,
@@ -214,7 +210,7 @@ class PowerTransformY(Transform):
         if isinstance(optimization_config, MultiObjectiveOptimizationConfig):
             new_thresholds = []
             for c in optimization_config.objective_thresholds:
-                if len(c.metric_names) > 1:
+                if c.is_scalarized:
                     c_sigs = c.metric_signatures
                     intersection = set(c_sigs) & set(self.metric_signatures)
                     if intersection:
@@ -236,14 +232,8 @@ class PowerTransformY(Transform):
                         else:
                             transform = self.power_transforms[c_sig].transform
                             new_bound = transform(np.array(c.bound, ndmin=2)).item()
-                            metric_name_weights = [
-                                (name, w)
-                                for name, (_, w) in zip(
-                                    c.metric_names, c.metric_weights
-                                )
-                            ]
                             new_expr = build_constraint_expression_str(
-                                metric_weights=metric_name_weights,
+                                metric_weights=list(c.metric_name_to_weight.items()),
                                 op=">=" if c.op == ComparisonOp.GEQ else "<=",
                                 bound=new_bound,
                                 relative=c.relative,
@@ -267,7 +257,7 @@ class PowerTransformY(Transform):
     ) -> list[OutcomeConstraint]:
         result = []
         for c in outcome_constraints:
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 raise ValueError("ScalarizedOutcomeConstraint not supported here")
             else:
                 c_sig = c.metric_signatures[0]
@@ -277,12 +267,8 @@ class PowerTransformY(Transform):
                     else:
                         transform = self.power_transforms[c_sig].inverse_transform
                         new_bound = transform(np.array(c.bound, ndmin=2)).item()
-                        metric_name_weights = [
-                            (name, w)
-                            for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                        ]
                         new_expr = build_constraint_expression_str(
-                            metric_weights=metric_name_weights,
+                            metric_weights=list(c.metric_name_to_weight.items()),
                             op=">=" if c.op == ComparisonOp.GEQ else "<=",
                             bound=new_bound,
                             relative=c.relative,

@@ -1007,3 +1007,15 @@ class TestUtils(TestCase):
         # arm1 (regular=8, scalarized=10) more feasible than
         # arm2 (regular=12, scalarized=30)
         self.assertGreater(p_feasible.iloc[0], p_feasible.iloc[1])
+
+        # Plain expression-backed multi-metric OutcomeConstraint matches.
+        expr_constraint = OutcomeConstraint(
+            expression="m1 + m2 <= 25.0",
+            metric_name_to_signature={"m1": "m1", "m2": "m2"},
+        )
+        p_feasible_expr = _prepare_p_feasible(
+            df=df,
+            status_quo_df=None,
+            outcome_constraints=[regular_constraint, expr_constraint],
+        )
+        pd.testing.assert_series_equal(p_feasible_expr, p_feasible)

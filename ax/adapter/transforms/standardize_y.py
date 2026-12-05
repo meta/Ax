@@ -161,7 +161,7 @@ class StandardizeY(Transform):
                 raise ValueError(
                     f"StandardizeY transform does not support relative constraint {c}"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 self._check_metrics_available(c_sigs, context="constraint")
 
@@ -194,13 +194,10 @@ class StandardizeY(Transform):
                 self._check_metrics_available([c_sig], context="constraint")
                 new_bound = float((c.bound - self.Ymean[c_sig]) / self.Ystd[c_sig])
                 op_str = ">=" if c.op == ComparisonOp.GEQ else "<="
-                metric_name_weights = [
-                    (name, w) for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                ]
                 new_constraints.append(
                     OutcomeConstraint(
                         expression=build_constraint_expression_str(
-                            metric_weights=metric_name_weights,
+                            metric_weights=list(c.metric_name_to_weight.items()),
                             op=op_str,
                             bound=new_bound,
                             relative=c.relative,
@@ -232,18 +229,15 @@ class StandardizeY(Transform):
                 raise ValueError(
                     f"StandardizeY transform does not support relative constraint {c}"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 raise ValueError("ScalarizedOutcomeConstraint not supported")
             c_sig = c.metric_signatures[0]
             new_bound = float(c.bound * self.Ystd[c_sig] + self.Ymean[c_sig])
             op_str = ">=" if c.op == ComparisonOp.GEQ else "<="
-            metric_name_weights = [
-                (name, w) for name, (_, w) in zip(c.metric_names, c.metric_weights)
-            ]
             new_constraints.append(
                 OutcomeConstraint(
                     expression=build_constraint_expression_str(
-                        metric_weights=metric_name_weights,
+                        metric_weights=list(c.metric_name_to_weight.items()),
                         op=op_str,
                         bound=new_bound,
                         relative=c.relative,

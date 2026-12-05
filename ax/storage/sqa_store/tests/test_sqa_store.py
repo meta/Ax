@@ -35,6 +35,7 @@ from ax.core.auxiliary import (
     AuxiliaryExperimentPurpose,
     TransferLearningMetadata,
 )
+from ax.core.data import Data
 from ax.core.experiment import Experiment
 from ax.core.experiment_status import ExperimentStatus
 from ax.core.generator_run import GeneratorRun
@@ -209,6 +210,25 @@ class SQAStoreTest(TestCase):
             get_range_parameter(),  # w
             get_range_parameter2(),  # x
         ]
+
+    def test_data_round_trip_keeps_small_metric_values(self) -> None:
+        # pandas' default ``double_precision`` of 10 decimals zeroed small values.
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0],
+                "arm_name": ["0_0", "0_0"],
+                "metric_name": ["tiny", "nano"],
+                "metric_signature": ["tiny", "nano"],
+                "mean": [1.23456789e-12, 3.456789e-9],
+                "sem": [3.3e-13, 0.5],
+            }
+        )
+        config = SQAConfig()
+        sqa_data = Encoder(config).data_to_sqa(Data(df=df), trial_index=0, timestamp=0)
+        loaded = Decoder(config).data_from_sqa(sqa_data).df.set_index("metric_name")
+        self.assertAlmostEqual(loaded.loc["tiny", "mean"], 1.23456789e-12, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["nano", "mean"], 3.456789e-9, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["tiny", "sem"], 3.3e-13, delta=1e-15)
 
     def test_creation_of_test_db(self) -> None:
         init_test_engine_and_session_factory(tier_or_path=":memory:", force_init=True)
@@ -1374,6 +1394,31 @@ class SQAStoreTest(TestCase):
         loaded_experiment = load_experiment(experiment.name)
         self.assertEqual(experiment, loaded_experiment)
 
+    def test_weighted_outcome_constraint_sql_roundtrip(self) -> None:
+        """SQL preserves modern constraint expressions, weights, and signatures."""
+        expression = "2 * cost - latency <= 10"
+        experiment = get_experiment_with_batch_trial()
+        experiment.add_tracking_metric(
+            Metric(name="cost", signature_override="canonical_cost")
+        )
+        experiment.add_tracking_metric(Metric(name="latency"))
+        constraint = OutcomeConstraint(
+            expression=expression,
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        config = none_throws(experiment.optimization_config)
+        config.outcome_constraints = [constraint]
+        save_experiment(experiment)
+
+        loaded = load_experiment(experiment.name)
+        (loaded_constraint,) = none_throws(
+            loaded.optimization_config
+        ).outcome_constraints
+        self.assertEqual(loaded_constraint.expression, expression)
+        self.assertEqual(loaded_constraint.metric_weights, constraint.metric_weights)
+        self.assertEqual(loaded_constraint.op, constraint.op)
+        self.assertEqual(loaded_constraint.bound, constraint.bound)
+
     def test_experiment_pruning_target_arm(self) -> None:
         experiment = get_experiment_with_batch_trial()
         pruning_target_parameterization = next(
@@ -1612,11 +1657,15 @@ class SQAStoreTest(TestCase):
         )
 
         test_test_profile = "test_profile_name"
+        outcome_constraint = OutcomeConstraint(
+            expression="m3 <= 0.5", metric_name_to_signature={"m3": "m3"}
+        )
         for expect_relativized_outcomes in (True, False):
             with self.subTest(f"{expect_relativized_outcomes=}"):
                 pref_config = PreferenceOptimizationConfig(
                     objective=multi_objective,
                     preference_profile_name=test_test_profile,
+                    outcome_constraints=[outcome_constraint],
                     expect_relativized_outcomes=expect_relativized_outcomes,
                 )
                 experiment = Experiment(
@@ -1638,6 +1687,9 @@ class SQAStoreTest(TestCase):
                 self.assertEqual(
                     loaded_config.expect_relativized_outcomes,
                     expect_relativized_outcomes,
+                )
+                self.assertEqual(
+                    loaded_config.outcome_constraints, [outcome_constraint]
                 )
                 loaded_objective = assert_is_instance(
                     loaded_config.objective, MultiObjective
@@ -2150,11 +2202,11 @@ class SQAStoreTest(TestCase):
 
     def test_registry_additions(self) -> None:
         class MyRunner(Runner):
-            # pyrefly: ignore [bad-override]
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def run():
                 pass
 
-            # pyrefly: ignore [bad-override]
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def staging_required():
                 return False
 
@@ -2189,11 +2241,11 @@ class SQAStoreTest(TestCase):
 
     def test_registry_bundle(self) -> None:
         class MyRunner(Runner):
-            # pyrefly: ignore [bad-override]
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def run():
                 pass
 
-            # pyrefly: ignore [bad-override]
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def staging_required():
                 return False
 

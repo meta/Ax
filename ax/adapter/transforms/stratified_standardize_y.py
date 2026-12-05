@@ -223,7 +223,7 @@ class StratifiedStandardizeY(Transform):
                     "StratifiedStandardizeY transform does not support relative "
                     f"constraint {c}"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 # Transform \sum (wi * yi) <= C to
                 # \sum (wi * si * zi) <= C - \sum (wi * mu_i)
@@ -259,13 +259,10 @@ class StratifiedStandardizeY(Transform):
                     (c.bound - self.Ymean[(c_sig, strata)]) / self.Ystd[(c_sig, strata)]
                 )
                 op_str = ">=" if c.op == ComparisonOp.GEQ else "<="
-                metric_name_weights = [
-                    (name, w) for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                ]
                 new_constraints.append(
                     OutcomeConstraint(
                         expression=build_constraint_expression_str(
-                            metric_weights=metric_name_weights,
+                            metric_weights=list(c.metric_name_to_weight.items()),
                             op=op_str,
                             bound=new_bound,
                             relative=c.relative,
@@ -309,7 +306,7 @@ class StratifiedStandardizeY(Transform):
                 raise ValueError(
                     "StratifiedStandardizeY does not support relative constraints"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 # Untransform \sum (wi * si * zi) <= C' back to \sum (wi * yi) <= C
                 # where C' = C - \sum (wi * mu_i) and weights were multiplied by si.
@@ -345,13 +342,10 @@ class StratifiedStandardizeY(Transform):
                     c.bound * self.Ystd[(c_sig, strata)] + self.Ymean[(c_sig, strata)]
                 )
                 op_str = ">=" if c.op == ComparisonOp.GEQ else "<="
-                metric_name_weights = [
-                    (name, w) for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                ]
                 new_constraints.append(
                     OutcomeConstraint(
                         expression=build_constraint_expression_str(
-                            metric_weights=metric_name_weights,
+                            metric_weights=list(c.metric_name_to_weight.items()),
                             op=op_str,
                             bound=new_bound,
                             relative=c.relative,

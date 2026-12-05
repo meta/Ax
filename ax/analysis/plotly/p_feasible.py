@@ -98,10 +98,13 @@ class PFeasiblePlot(Analysis):
         if outcome_constraints_validation_str is not None:
             return outcome_constraints_validation_str
 
-        outcome_constraint_metrics = [
-            outcome_constraint.metric_names[0]
-            for outcome_constraint in optimization_config.outcome_constraints
-        ]
+        outcome_constraint_metrics = list(
+            dict.fromkeys(
+                metric_name
+                for outcome_constraint in optimization_config.outcome_constraints
+                for metric_name in outcome_constraint.metric_names
+            )
+        )
 
         # Ensure that we either can predict the outcome constraint metrics or that we
         # have observations for them.
@@ -153,10 +156,13 @@ class PFeasiblePlot(Analysis):
         # Compute the data for just the outcome constraint metrics
         arm_data = prepare_arm_data(
             experiment=experiment,
-            metric_names=[
-                outcome_constrinat.metric_names[0]
-                for outcome_constrinat in optimization_config.outcome_constraints
-            ],
+            metric_names=list(
+                dict.fromkeys(
+                    metric_name
+                    for outcome_constraint in optimization_config.outcome_constraints
+                    for metric_name in outcome_constraint.metric_names
+                )
+            ),
             use_model_predictions=self.use_model_predictions,
             adapter=relevant_adapter,
             trial_index=self.trial_index,

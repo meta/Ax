@@ -163,6 +163,11 @@ class OutcomeConstraint(SortableBase):
         return [name for name, _ in self._parsed[0]]
 
     @property
+    def is_scalarized(self) -> bool:
+        """True if this constraint is a linear combination of multiple metrics."""
+        return len(self.metric_names) > 1
+
+    @property
     def metric_name_to_signature(self) -> dict[str, str]:
         """Mapping from metric names to their canonical signatures.
 
@@ -199,6 +204,11 @@ class OutcomeConstraint(SortableBase):
         """
         mapping = self.metric_name_to_signature
         return [(mapping[name], w) for name, w in self._parsed[0]]
+
+    @property
+    def metric_name_to_weight(self) -> dict[str, float]:
+        """Mapping from metric names to their scalarization weights."""
+        return dict(self._parsed[0])
 
     @property
     def op(self) -> ComparisonOp:

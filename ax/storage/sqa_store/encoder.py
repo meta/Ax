@@ -696,9 +696,13 @@ class Encoder:
         experiment_metrics: dict[str, Metric] | None = None,
     ) -> SQAMetric:
         """Convert Ax OutcomeConstraint to SQLAlchemy."""
-        if isinstance(outcome_constraint, ScalarizedOutcomeConstraint):
+        if (
+            isinstance(outcome_constraint, ScalarizedOutcomeConstraint)
+            or len(outcome_constraint.metric_names) > 1
+        ):
             return self.scalarized_outcome_constraint_to_sqa(
-                outcome_constraint, experiment_metrics=experiment_metrics
+                outcome_constraint=outcome_constraint,
+                experiment_metrics=experiment_metrics,
             )
 
         metric_name = outcome_constraint.metric_names[0]
@@ -728,7 +732,7 @@ class Encoder:
 
     def scalarized_outcome_constraint_to_sqa(
         self,
-        outcome_constraint: ScalarizedOutcomeConstraint,
+        outcome_constraint: OutcomeConstraint,
         experiment_metrics: dict[str, Metric] | None = None,
     ) -> SQAMetric:
         """Convert Ax Scalarized OutcomeConstraint to SQLAlchemy."""
@@ -739,34 +743,37 @@ class Encoder:
                 "must be lists of equal length."
             )
 
-        # Constructing children SQAMetric classes (these are the real metrics in
-        # the `ScalarizedObjective`).
+        # Pair names with weights by position: metric_weights uses signatures.
         children_metrics = []
-        for metric_name, w in metric_weights:
-            metric = (
-                experiment_metrics.get(metric_name, Metric(name=metric_name))
-                if experiment_metrics
-                else Metric(name=metric_name)
-            )
+        for metric_name, (signature, weight) in zip(
+            outcome_constraint.metric_names, metric_weights, strict=True
+        ):
+            metric = (experiment_metrics or {}).get(metric_name)
+            if metric is None:
+                metric = Metric(name=metric_name, signature_override=signature)
             metric_cls = cast(SQAMetric, self.config.class_to_sqa_class[Metric])
-            type_and_properties = self.get_metric_type_and_properties(metric=metric)
+            metric_type, properties = self.get_metric_type_and_properties(metric=metric)
             children_metrics.append(
                 metric_cls(  # pyre-ignore[29]: `SQAMetric` is not a function.
                     id=None,
                     name=metric_name,
                     signature=metric.signature,
-                    metric_type=type_and_properties[0],
+                    metric_type=metric_type,
                     intent=MetricIntent.OUTCOME_CONSTRAINT,
-                    properties=type_and_properties[1],
+                    properties=properties,
                     lower_is_better=metric.lower_is_better,
-                    scalarized_outcome_constraint_weight=w,
+                    scalarized_outcome_constraint_weight=weight,
                     bound=outcome_constraint.bound,
                     op=outcome_constraint.op,
                     relative=outcome_constraint.relative,
                 )
             )
 
-        # Constructing a parent SQAMetric class
+        parent_properties = (
+            {}
+            if isinstance(outcome_constraint, ScalarizedOutcomeConstraint)
+            else {"expression": outcome_constraint.expression}
+        )
         parent_metric_cls = cast(SQAMetric, self.config.class_to_sqa_class[Metric])
         parent_metric = parent_metric_cls(  # pyre-ignore[29]: `SQAMetric` not a func.
             id=outcome_constraint.db_id,
@@ -777,6 +784,7 @@ class Encoder:
             bound=outcome_constraint.bound,
             op=outcome_constraint.op,
             relative=outcome_constraint.relative,
+            properties=parent_properties,
             scalarized_outcome_constraint_children_metrics=children_metrics,
         )
         return parent_metric
@@ -1175,7 +1183,9 @@ class Encoder:
         # pyre-fixme[29]: `SQAData` is not a function.
         return data_class(
             id=data.db_id,
-            data_json=data.full_df.to_json(),
+            # pandas' default double_precision (10 decimals) zeroes small floats;
+            # 15 is its maximum.
+            data_json=data.full_df.to_json(double_precision=15),
             time_created=timestamp,
             trial_index=trial_index,
             structure_metadata_json=json.dumps(

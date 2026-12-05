@@ -85,6 +85,26 @@ class LogY(Transform):
             self._transform = lognorm_to_norm
             self._untransform = norm_to_lognorm
 
+    def _check_scalarized_constraint(
+        self,
+        c: OutcomeConstraint,
+        *,
+        untransform: bool = False,
+    ) -> None:
+        """Raise if a scalarized constraint involves any log-transformed metric."""
+        intersection = set(c.metric_signatures) & set(self.metric_signatures)
+        if not intersection:
+            return
+        if untransform:
+            raise ValueError(
+                f"LogY cannot untransform scalarized outcome constraint "
+                f"involving metric(s) {intersection}."
+            )
+        raise NotImplementedError(
+            f"LogY cannot be used for metric(s) {intersection} "
+            "that are part of a scalarized outcome constraint."
+        )
+
     def transform_optimization_config(
         self,
         optimization_config: OptimizationConfig,
@@ -93,6 +113,10 @@ class LogY(Transform):
     ) -> OptimizationConfig:
         new_outcome_constraints = []
         for c in optimization_config.outcome_constraints:
+            if c.is_scalarized:
+                self._check_scalarized_constraint(c)
+                new_outcome_constraints.append(c)
+                continue
             sig = c.metric_signatures[0]
             if sig in self.metric_signatures:
                 base_str = (
@@ -107,12 +131,8 @@ class LogY(Transform):
                         f"{base_str} since the bound isn't positive, got: {c.bound}."
                     )
                 else:
-                    metric_name_weights = [
-                        (name, w)
-                        for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                    ]
                     new_expr = build_constraint_expression_str(
-                        metric_weights=metric_name_weights,
+                        metric_weights=list(c.metric_name_to_weight.items()),
                         op=">=" if c.op == ComparisonOp.GEQ else "<=",
                         bound=np.log(c.bound),
                         relative=c.relative,
@@ -130,6 +150,10 @@ class LogY(Transform):
         if isinstance(optimization_config, MultiObjectiveOptimizationConfig):
             new_thresholds = []
             for c in optimization_config.objective_thresholds:
+                if c.is_scalarized:
+                    self._check_scalarized_constraint(c)
+                    new_thresholds.append(c)
+                    continue
                 sig = c.metric_signatures[0]
                 if sig in self.metric_signatures:
                     base_str = (
@@ -146,12 +170,8 @@ class LogY(Transform):
                             f"got: {c.bound}."
                         )
                     else:
-                        metric_name_weights = [
-                            (name, w)
-                            for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                        ]
                         new_expr = build_constraint_expression_str(
-                            metric_weights=metric_name_weights,
+                            metric_weights=list(c.metric_name_to_weight.items()),
                             op=">=" if c.op == ComparisonOp.GEQ else "<=",
                             bound=np.log(c.bound),
                             relative=c.relative,
@@ -225,15 +245,16 @@ class LogY(Transform):
     ) -> list[OutcomeConstraint]:
         result = []
         for c in outcome_constraints:
+            if c.is_scalarized:
+                self._check_scalarized_constraint(c, untransform=True)
+                result.append(c)
+                continue
             sig = c.metric_signatures[0]
             if sig in self.metric_signatures:
                 if c.relative:
                     raise ValueError("Unexpected relative transform.")
-                metric_name_weights = [
-                    (name, w) for name, (_, w) in zip(c.metric_names, c.metric_weights)
-                ]
                 new_expr = build_constraint_expression_str(
-                    metric_weights=metric_name_weights,
+                    metric_weights=list(c.metric_name_to_weight.items()),
                     op=">=" if c.op == ComparisonOp.GEQ else "<=",
                     bound=np.exp(c.bound),
                     relative=c.relative,
