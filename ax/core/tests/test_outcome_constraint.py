@@ -242,6 +242,7 @@ class OutcomeConstraintTest(TestCase):
             ("latency_vs_baseline >= 2", "latency_vs_baseline", ComparisonOp.GEQ, 2.0),
             ("model.baseline <= 3", "model.baseline", ComparisonOp.LEQ, 3.0),
             ("model/baseline <= 3", "model/baseline", ComparisonOp.LEQ, 3.0),
+            ("qps-baseline <= 3", "qps-baseline", ComparisonOp.LEQ, 3.0),
         ]:
             with self.subTest(expression=expression):
                 oc = OutcomeConstraint(
@@ -276,6 +277,13 @@ class OutcomeConstraintTest(TestCase):
         self.assertEqual(standalone.metric_names, ["model.baseline"])
         self.assertEqual(standalone.bound, 0.0)
         self.assertTrue(standalone.relative)
+
+        # A minus sign before "baseline" is a sign, not part of a metric name.
+        negated = OutcomeConstraint(
+            expression="qps >= -baseline", metric_name_to_signature={"qps": "qps"}
+        )
+        self.assertEqual(negated.metric_names, ["qps"])
+        self.assertTrue(negated.relative)
 
     def test_metric_name_to_weight(self) -> None:
         """metric_name_to_weight maps metric names (not signatures) to weights."""

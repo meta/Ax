@@ -385,7 +385,8 @@ def _op_to_str(op: ComparisonOp) -> str:
 # Matches "baseline" only as a standalone token, not inside a metric name such as
 # "baseline_latency", "latency_vs_baseline" or "model.baseline": it may not touch
 # a word character or a separator that ``sanitize_name`` allows in metric names.
-_BASELINE_TOKEN: str = r"(?<![\w.:/|~@-])baseline(?![\w.:/|~@(-])"
+# A hyphen joins a name only after a word character, so "-baseline" is a minus.
+_BASELINE_TOKEN: str = r"(?<![\w.:/|~@])(?<!\w-)baseline(?![\w.:/|~@(-])"
 
 
 def _parse_constraint_expression(
