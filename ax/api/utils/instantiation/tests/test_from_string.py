@@ -142,6 +142,13 @@ class TestFromString(TestCase):
             self.assertCountEqual(
                 config.outcome_constraints[0].metric_weights, [("a", 1), ("b", 2)]
             )
+            # A metric name that contains "baseline" is not a relative bound.
+            config = optimization_config_from_string(
+                objective_str=objective,
+                outcome_constraint_strs=["a + 2 * baseline_b <= 1.0"],
+            )
+            self.assertFalse(config.outcome_constraints[0].relative)
+            self.assertEqual(config.outcome_constraints[0].bound, 1.0)
 
     def test_objective_constraint_on_single_objective_raises(self) -> None:
         for constraint_str in ("ne >= 0", "qps + ne >= 0"):
