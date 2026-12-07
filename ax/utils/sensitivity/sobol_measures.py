@@ -340,7 +340,9 @@ class SobolSensitivity:
         Args:
             first_order_idcs: Tensor of previously computed first order indices, where
                 first_order_idcs.shape = torch.Size([dim]).
-            first_order_idcs_btsp: Tensor of all first order indices given by bootstrap.
+            first_order_idcs_btsp: Tensor of the first order indices of each bootstrap
+                sample, one row per sample, without the full-grid estimate in row 0
+                of `self.first_order_idcs_btsp`.
         Returns:
             if num_bootstrap_samples>1
                 Tensor: (values,var_mc,stderr_mc)x dim
@@ -384,7 +386,8 @@ class SobolSensitivity:
             f_total_var_btsp = none_throws(self.f_total_var_btsp)
             second_order_idcs_btsp = [torch.cat(second_order_idcs, dim=0).unsqueeze(0)]
             if first_order_idcs_btsp is None:
-                first_order_idcs_btsp = none_throws(self.first_order_idcs_btsp)
+                # Row 0 holds the full-grid estimate; the bootstrap rows follow.
+                first_order_idcs_btsp = none_throws(self.first_order_idcs_btsp)[1:]
             for b in range(self.num_bootstrap_samples):
                 second_order_idcs = []
                 for i in range(self.dim):
