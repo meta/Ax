@@ -50,7 +50,7 @@ class TestBenchmarkRunner(TestCase):
         # Initialize
         runner = BenchmarkRunner(
             test_function=Jenatton(outcome_names=["objective"]),
-            # pyrefly: ignore [unsupported-operation]
+            # pyrefly: ignore [bad-argument-type, unsupported-operation]
             step_runtime_function=lambda params: params["x1"] + 1,
             max_concurrency=2,
         )
