@@ -382,6 +382,13 @@ def _op_to_str(op: ComparisonOp) -> str:
     return ">=" if op == ComparisonOp.GEQ else "<="
 
 
+# Matches "baseline" only as a standalone token, not inside a metric name such as
+# "baseline_latency", "latency_vs_baseline" or "model.baseline": it may not touch
+# a word character or a separator that ``sanitize_name`` allows in metric names.
+# A hyphen joins a name only after a word character, so "-baseline" is a minus.
+_BASELINE_TOKEN: str = r"(?<![\w.:/|~@])(?<!\w-)baseline(?![\w.:/|~@(-])"
+
+
 def _parse_constraint_expression(
     expression_str: str,
 ) -> tuple[list[tuple[str, float]], ComparisonOp, float, bool]:
@@ -406,15 +413,15 @@ def _parse_constraint_expression(
     # This avoids sympy's direction-dependent normalization affecting the
     # coefficient sign of the baseline term.
     is_relative = False
-    if "baseline" in expression_str:
+    if re.search(_BASELINE_TOKEN, expression_str):
         is_relative = True
         # Try to strip "* baseline" (with optional whitespace)
-        cleaned = re.sub(r"\s*\*\s*baseline\b", "", expression_str)
+        cleaned = re.sub(rf"\s*\*\s*{_BASELINE_TOKEN}", "", expression_str)
         if cleaned != expression_str:
             expression_str = cleaned
         else:
             # Standalone "baseline" (no multiplier) means multiplier = 1
-            expression_str = re.sub(r"\bbaseline\b", "1", expression_str)
+            expression_str = re.sub(_BASELINE_TOKEN, "1", expression_str)
 
     # Step 2: Parse with sympy (no baseline symbol)
     coefficient_dict = extract_coefficient_dict_from_inequality(

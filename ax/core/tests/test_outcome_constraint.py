@@ -234,6 +234,57 @@ class OutcomeConstraintTest(TestCase):
         self.assertEqual(oc3.bound, 0.0)
         self.assertTrue(oc3.relative)
 
+    def test_BaselineInMetricName(self) -> None:
+        """Only a standalone "baseline" makes a constraint relative, not a metric
+        name that contains "baseline"."""
+        for expression, name, op, bound in [
+            ("baseline_latency <= 10", "baseline_latency", ComparisonOp.LEQ, 10.0),
+            ("latency_vs_baseline >= 2", "latency_vs_baseline", ComparisonOp.GEQ, 2.0),
+            ("model.baseline <= 3", "model.baseline", ComparisonOp.LEQ, 3.0),
+            ("model/baseline <= 3", "model/baseline", ComparisonOp.LEQ, 3.0),
+            ("qps-baseline <= 3", "qps-baseline", ComparisonOp.LEQ, 3.0),
+        ]:
+            with self.subTest(expression=expression):
+                oc = OutcomeConstraint(
+                    expression=expression, metric_name_to_signature={name: name}
+                )
+                self.assertEqual(oc.metric_names, [name])
+                self.assertEqual(oc.op, op)
+                self.assertEqual(oc.bound, bound)
+                self.assertFalse(oc.relative)
+
+        scalarized = OutcomeConstraint(
+            expression="cost + baseline_cost <= 5",
+            metric_name_to_signature={"cost": "cost", "baseline_cost": "baseline_cost"},
+        )
+        self.assertEqual(scalarized.bound, 5.0)
+        self.assertFalse(scalarized.relative)
+
+        # A standalone "baseline" next to such a metric name is still relative.
+        relative = OutcomeConstraint(
+            expression="baseline_qps >= 0.95 * baseline",
+            metric_name_to_signature={"baseline_qps": "baseline_qps"},
+        )
+        self.assertEqual(relative.metric_names, ["baseline_qps"])
+        self.assertEqual(relative.op, ComparisonOp.GEQ)
+        self.assertEqual(relative.bound, -5.0)
+        self.assertTrue(relative.relative)
+
+        standalone = OutcomeConstraint(
+            expression="model.baseline >= baseline",
+            metric_name_to_signature={"model.baseline": "model.baseline"},
+        )
+        self.assertEqual(standalone.metric_names, ["model.baseline"])
+        self.assertEqual(standalone.bound, 0.0)
+        self.assertTrue(standalone.relative)
+
+        # A minus sign before "baseline" is a sign, not part of a metric name.
+        negated = OutcomeConstraint(
+            expression="qps >= -baseline", metric_name_to_signature={"qps": "qps"}
+        )
+        self.assertEqual(negated.metric_names, ["qps"])
+        self.assertTrue(negated.relative)
+
     def test_metric_name_to_weight(self) -> None:
         """metric_name_to_weight maps metric names (not signatures) to weights."""
         single = OutcomeConstraint(
