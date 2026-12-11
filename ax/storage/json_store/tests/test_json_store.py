@@ -2152,6 +2152,21 @@ class JSONStoreTest(TestCase):
             expected,
         )
 
+    def test_batch_trial_status_quo_not_in_trial_loads_with_weight_one(self) -> None:
+        """Trials saved before the status quo was stored in their generator runs."""
+        experiment = get_branin_experiment(with_status_quo=True)
+        trial = experiment.new_batch_trial()
+        trial.add_arm(Arm(parameters={"x1": 1.0, "x2": 2.0}))
+        self.assertNotIn("status_quo", trial.arms_by_name)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "experiment.json")
+            save_experiment(experiment, path)
+            loaded = load_experiment(path)
+
+        weights = {arm.name: w for arm, w in loaded.trials[0].arm_weights.items()}
+        self.assertEqual(weights["status_quo"], 1.0)
+
     def test_arm_parameter_values_cast_to_parameter_type(self) -> None:
         """Test that arm parameter values are cast to the appropriate type on load."""
         from ax.core.arm import Arm
