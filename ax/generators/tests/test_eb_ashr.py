@@ -102,6 +102,31 @@ class EBAshrTest(TestCase):
             str(warning_list[0].message),
         )
 
+    def test_regressions_ranked_after_negative_successes(self) -> None:
+        # Relativized successes (in percent) can be below -1. Non-regressing arms
+        # with such successes must still be ranked ahead of regressing arms.
+        generator = EBAshr()
+        generator.fit(
+            Xs=[[[1], [2], [3], [4], [5]]],
+            Ys=[[-4.0, -3.0, 3.0, 4.0, 2.5], [0.5, 0.2, -6.0, 0.1, 0.3]],
+            Yvars=[[16.0, 16.0, 1.0, 1.0, 1.0], [0.01] * 5],
+            parameter_values=[[1, 2, 3, 4, 5]],
+            outcome_names=["objective", "guardrail"],
+        )
+        arms, _, gen_metadata = generator.gen(
+            n=5,
+            parameter_values=[[1, 2, 3, 4, 5]],
+            objective_weights=np.array([1.0, 0.0]),
+            # guardrail >= -1
+            outcome_constraints=(np.array([[0.0, -1.0]]), np.array([[1.0]])),
+        )
+        self.assertEqual(
+            list(gen_metadata["regression"]), [False, False, True, False, False]
+        )
+        # Successes of the non-regressing arms 1 and 2 are below -1.
+        self.assertTrue(np.all(gen_metadata["success"][:2] < -1.0))
+        self.assertEqual(arms, [[4], [5], [2], [1], [3]])
+
     def test_no_model_feasibility_util(self) -> None:
         probabilities = no_model_feasibility_util(
             lb=1.0, ub=2.0, Y=np.array([0.0, 1.0, 1.5, 2.0, 3.0])
