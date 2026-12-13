@@ -61,6 +61,7 @@ from botorch.utils.datasets import ContextualDataset, RankingDataset, Supervised
 from botorch.utils.multi_objective.box_decompositions.dominated import (
     DominatedPartitioning,
 )
+from botorch.utils.multi_objective.hypervolume import infer_reference_point
 from pyre_extensions import assert_is_instance, none_throws
 from torch import LongTensor, Tensor
 
@@ -829,6 +830,11 @@ def pareto_frontier(
     # Apply appropriate weights
     obj = get_weighted_mc_objective(objective_weights=obj_w)
     f_t = obj(f)
+
+    # Objectives without a threshold (NaN) get a reference value inferred from the
+    # frontier, so the hypervolumes below are not NaN. Given thresholds are kept.
+    if obj_t.isnan().any() and f_t.shape[0] > 0:
+        obj_t = torch.where(obj_t.isnan(), infer_reference_point(pareto_Y=f_t), obj_t)
 
     # Compute individual hypervolumes by taking the difference between the observation
     # and the reference point and multiplying
