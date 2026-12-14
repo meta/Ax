@@ -48,7 +48,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -814,8 +814,8 @@ class SQAStoreTest(TestCase):
                     for constraint in none_throws(
                         gr.optimization_config
                     ).outcome_constraints:
-                        if isinstance(constraint, ScalarizedOutcomeConstraint):
-                            self.assertTrue(len(constraint.metric_names) > 0)
+                        if constraint.is_scalarized:
+                            self.assertIs(type(constraint), OutcomeConstraint)
 
     @patch(
         f"{Decoder.__module__}.Decoder.generator_run_from_sqa",
@@ -1418,6 +1418,24 @@ class SQAStoreTest(TestCase):
         self.assertEqual(loaded_constraint.metric_weights, constraint.metric_weights)
         self.assertEqual(loaded_constraint.op, constraint.op)
         self.assertEqual(loaded_constraint.bound, constraint.bound)
+
+    def test_decode_legacy_weighted_outcome_constraint(self) -> None:
+        """Decode component rows written before expressions were persisted."""
+        constraint = OutcomeConstraint(
+            expression="2*cost - latency <= 10",
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        row = self.encoder.outcome_constraint_to_sqa(outcome_constraint=constraint)
+        row.id = 123
+        row.properties = {}
+
+        decoded = self.decoder.metric_from_sqa(metric_sqa=row)
+        self.assertIs(type(decoded), OutcomeConstraint)
+        decoded = assert_is_instance(decoded, OutcomeConstraint)
+        self.assertEqual(decoded.db_id, 123)
+        self.assertEqual(dict(decoded.metric_weights), dict(constraint.metric_weights))
+        self.assertEqual(decoded.bound, constraint.bound)
+        self.assertEqual(decoded.op, constraint.op)
 
     def test_experiment_pruning_target_arm(self) -> None:
         experiment = get_experiment_with_batch_trial()
