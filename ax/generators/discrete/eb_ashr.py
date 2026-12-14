@@ -312,9 +312,12 @@ class EBAshr(ThompsonSampler):
         success = self._get_success_measurement(objective_weights=objective_weights)
 
         arms = none_throws(self.X)
+        # Regressing arms are ranked after all non-regressing arms. Successes are
+        # relativized outcomes (in percent) and can be below any finite sentinel,
+        # so regressions get -inf rather than a finite placeholder value.
         sorted_arms = sorted(
             zip(arms, list(success), list(regression), np.arange(len(arms))),
-            key=lambda x: x[1] if not x[2] else -1.0,
+            key=lambda x: x[1] if not x[2] else -np.inf,
             reverse=True,
         )
 
