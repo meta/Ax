@@ -176,9 +176,21 @@ def batch_trial_from_json(
     batch._refresh_arms_by_name()  # Trigger cache build
 
     # Trial.arms_by_name only returns arms with weights
-    batch.should_add_status_quo_arm = batch.status_quo is not None
-    if batch.should_add_status_quo_arm:
-        batch.add_status_quo_arm()
+    status_quo = batch.status_quo
+    batch.should_add_status_quo_arm = status_quo is not None
+    if status_quo is not None:
+        # Keep the weight of a status quo arm that is already in the trial (for
+        # example one added with `add_status_quo_arm(weight=...)`); passing a
+        # different weight is an error.
+        status_quo_weight = next(
+            (
+                weight
+                for arm, weight in batch.arm_weights.items()
+                if arm.signature == status_quo.signature
+            ),
+            1.0,
+        )
+        batch.add_status_quo_arm(weight=status_quo_weight)
 
     # Set trial status last, after adding all the arms.
     batch._status = status
