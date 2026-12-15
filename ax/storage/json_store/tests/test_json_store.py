@@ -56,7 +56,12 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.parameter import ChoiceParameter, ParameterType
+from ax.core.parameter import (
+    ChoiceParameter,
+    FixedParameter,
+    ParameterType,
+    RangeParameter,
+)
 from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.runner import Runner
 from ax.exceptions.core import AxStorageWarning, UnsupportedError
@@ -2135,15 +2140,13 @@ class JSONStoreTest(TestCase):
         """``backfill_value`` and ``default_value`` (set when a parameter is
         disabled) must survive a JSON round trip for range, choice and fixed
         parameters."""
-        from ax.core.parameter import FixedParameter, RangeParameter
-
         parameters = [
             RangeParameter(
                 name="r",
                 parameter_type=ParameterType.FLOAT,
                 lower=0.0,
                 upper=1.0,
-                backfill_value=0.25,
+                backfill_value=0.0,
                 default_value=0.5,
             ),
             ChoiceParameter(
@@ -2175,6 +2178,18 @@ class JSONStoreTest(TestCase):
                 self.assertEqual(loaded.backfill_value, parameter.backfill_value)
                 self.assertEqual(loaded.default_value, parameter.default_value)
                 self.assertTrue(loaded.is_disabled)
+
+    def test_parameter_json_omits_unset_backfill_and_default(self) -> None:
+        parameters = [
+            RangeParameter("r", ParameterType.FLOAT, 0.0, 1.0),
+            ChoiceParameter("c", ParameterType.STRING, ["a", "b"]),
+            FixedParameter("f", ParameterType.INT, 3),
+        ]
+        for parameter in parameters:
+            with self.subTest(parameter=parameter.name):
+                parameter_json = object_to_json(parameter)
+                self.assertNotIn("backfill_value", parameter_json)
+                self.assertNotIn("default_value", parameter_json)
 
     def test_arm_parameter_values_cast_to_parameter_type(self) -> None:
         """Test that arm parameter values are cast to the appropriate type on load."""

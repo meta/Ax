@@ -31,6 +31,7 @@ from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
     FixedParameter,
+    Parameter,
     RangeParameter,
 )
 from ax.core.parameter_constraint import ParameterConstraint
@@ -190,6 +191,15 @@ def trial_to_dict(trial: Trial) -> dict[str, Any]:
     }
 
 
+def _parameter_backfill_and_default_to_dict(parameter: Parameter) -> dict[str, Any]:
+    # Older decoders reject these keys, so only write them when set.
+    values = {
+        "backfill_value": parameter.backfill_value,
+        "default_value": parameter.default_value,
+    }
+    return {key: value for key, value in values.items() if value is not None}
+
+
 def range_parameter_to_dict(parameter: RangeParameter) -> dict[str, Any]:
     """Convert Ax range parameter to a dictionary."""
     return {
@@ -203,8 +213,7 @@ def range_parameter_to_dict(parameter: RangeParameter) -> dict[str, Any]:
         "digits": parameter.digits,
         "is_fidelity": parameter.is_fidelity,
         "target_value": parameter.target_value,
-        "backfill_value": parameter.backfill_value,
-        "default_value": parameter.default_value,
+        **_parameter_backfill_and_default_to_dict(parameter),
     }
 
 
@@ -229,8 +238,7 @@ def choice_parameter_to_dict(parameter: ChoiceParameter) -> dict[str, Any]:
         "target_value": parameter.target_value,
         "dependents": parameter.dependents if parameter.is_hierarchical else None,
         "sort_values": parameter.sort_values,
-        "backfill_value": parameter.backfill_value,
-        "default_value": parameter.default_value,
+        **_parameter_backfill_and_default_to_dict(parameter),
     }
 
 
@@ -256,8 +264,7 @@ def fixed_parameter_to_dict(parameter: FixedParameter) -> dict[str, Any]:
         "is_fidelity": parameter.is_fidelity,
         "target_value": parameter.target_value,
         "dependents": parameter.dependents if parameter.is_hierarchical else None,
-        "backfill_value": parameter.backfill_value,
-        "default_value": parameter.default_value,
+        **_parameter_backfill_and_default_to_dict(parameter),
     }
 
 
