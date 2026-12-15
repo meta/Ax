@@ -649,6 +649,8 @@ def get_pareto_frontier_and_configs(
     optimization_config: MultiObjectiveOptimizationConfig | None = None,
     arm_names: list[str | None] | None = None,
     use_model_predictions: bool = True,
+    *,
+    hypervolume_metrics: list[str] | None = None,
 ) -> tuple[list[Observation], Tensor, Tensor, Tensor | None]:
     """Helper that applies transforms and calls ``frontier_evaluator``.
 
@@ -670,6 +672,9 @@ def get_pareto_frontier_and_configs(
             ``observation_features`` to compute Pareto front. If ``False``,
             will use ``observation_data`` directly to compute Pareto front, ignoring
             ``observation_features``.
+        hypervolume_metrics: Metrics selected for hypervolume, if this frontier will
+            be used for that calculation. A finite one-dimensional reference point
+            does not require thresholds for the other objectives.
 
     Returns: Four-item tuple of:
           - frontier_observations: Observations of points on the pareto frontier,
@@ -747,12 +752,23 @@ def get_pareto_frontier_and_configs(
         pending_observations=None,
         final_transform=array_to_tensor,
     )
+    frontier_thresholds = obj_t
+    if obj_t is not None and hypervolume_metrics is not None and obj_t.isnan().any():
+        selected_thresholds = obj_t[
+            _get_selected_objective_mask(
+                outcomes=adapter.outcomes,
+                objective_weights=obj_w,
+                selected_metrics=hypervolume_metrics,
+            )
+        ]
+        if selected_thresholds.numel() == 1 and selected_thresholds.isfinite():
+            frontier_thresholds = obj_t.masked_fill(obj_t.isnan(), -torch.inf)
     f, cov, indx = pareto_frontier_evaluator(
         model=None,
         X=None,
         Y=Y,
         Yvar=Yvar,
-        objective_thresholds=obj_t,
+        objective_thresholds=frontier_thresholds,
         objective_weights=obj_w,
         outcome_constraints=oc_c,
     )
@@ -961,13 +977,14 @@ def hypervolume(
         The (feasible) hypervolume.
 
     """
-    frontier_observations, f, obj_w, obj_t = get_pareto_frontier_and_configs(
+    _, f, obj_w, obj_t = get_pareto_frontier_and_configs(
         adapter=adapter,
         observation_features=observation_features,
         observation_data=observation_data,
         objective_thresholds=objective_thresholds,
         optimization_config=optimization_config,
         use_model_predictions=use_model_predictions,
+        hypervolume_metrics=selected_metrics,
     )
     if obj_t is None:
         raise ValueError(
@@ -986,21 +1003,38 @@ def hypervolume(
         if any(m not in oc.objective.metric_names for m in selected_metrics):
             raise ValueError("All selected metrics must be objectives.")
 
-    # Create a mask indicating selected metrics
-    selected_metrics_mask = torch.tensor(
-        [metric in selected_metrics for metric in adapter.outcomes],
-        dtype=torch.bool,
-        device=f.device,
+    selected_metrics_mask = _get_selected_objective_mask(
+        outcomes=adapter.outcomes,
+        objective_weights=obj_w,
+        selected_metrics=selected_metrics,
     )
-    # Apply appropriate weights
     obj = get_weighted_mc_objective(objective_weights=obj_w)
-    f_t = obj(f)
-    obj_mask = (obj_w != 0).any(dim=0).nonzero().view(-1)
-    selected_metrics_mask = selected_metrics_mask[obj_mask]
-    f_t = f_t[:, selected_metrics_mask]
-    obj_t = none_throws(obj_t)[selected_metrics_mask]
+    f_t = obj(f)[:, selected_metrics_mask]
+    obj_t = obj_t[selected_metrics_mask]
+    if obj_t.numel() == 1 and obj_t.isfinite():
+        if f_t.numel() == 0:
+            return 0.0
+        return (f_t.max() - obj_t[0]).clamp_min(0).item()
+
     bd = DominatedPartitioning(ref_point=obj_t, Y=f_t)
     return bd.compute_hypervolume().item()
+
+
+def _get_selected_objective_mask(
+    outcomes: list[str], objective_weights: Tensor, selected_metrics: list[str]
+) -> Tensor:
+    """Map selected metric names to a mask over objective coordinates.
+
+    ``outcomes`` labels the columns of ``objective_weights``; ``selected_metrics``
+    names the metrics to retain. Columns with zero weight in every objective are
+    dropped so constraint-only and tracking outcomes do not appear in the mask.
+    """
+    selected_outcomes = torch.tensor(
+        [metric in selected_metrics for metric in outcomes],
+        dtype=torch.bool,
+        device=objective_weights.device,
+    )
+    return selected_outcomes[(objective_weights != 0).any(dim=0)]
 
 
 def _get_multiobjective_optimization_config(
@@ -1215,8 +1249,7 @@ def feasible_hypervolume(
             raise ValueError(
                 "Benchmark aggregation does not support relative constraints"
             )
-        oc_sig = oc.metric_signatures[0]
-        g = values[oc_sig]
+        g = np.sum([weight * values[sig] for sig, weight in oc.metric_weights], axis=0)
         feas = g <= oc.bound if oc.op == ComparisonOp.LEQ else g >= oc.bound
         f_vals[~feas] = obj_thresholds
 

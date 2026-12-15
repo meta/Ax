@@ -113,6 +113,35 @@ class TestAdapterUtils(TestCase):
         )
         self.assertEqual(list(feas_hv), [0.0, 0.0, 1.0, 1.0])
 
+        # Multi-metric OutcomeConstraint evaluates weighted sum across components.
+        scalarized_opt_config = MultiObjectiveOptimizationConfig(
+            objective=MultiObjective(
+                objectives=[Objective(metric=ma), Objective(metric=mb)]
+            ),
+            outcome_constraints=[
+                OutcomeConstraint(
+                    expression="c + 2 * d >= 0",
+                    metric_name_to_signature={"c": "c", "d": "d"},
+                )
+            ],
+            objective_thresholds=[
+                ObjectiveThreshold(ma, bound=1.0),
+                ObjectiveThreshold(mb, bound=1.0),
+            ],
+        )
+        feas_hv_scalarized = feasible_hypervolume(
+            scalarized_opt_config,
+            values={
+                "a": np.array([1.0, 3.0, 2.0, 2.0]),
+                "b": np.array([0.0, 1.0, 0.0, 0.0]),
+                "c": np.array([1.0, 1.0, 1.0, -2.0]),
+                "d": np.array([0.0, 0.0, -1.0, 1.0]),
+            },
+        )
+        # Index 2 has c=1, d=-1 -> c + 2*d = -1 < 0 (infeasible), while index 3 has
+        # c=-2, d=1 -> c + 2*d = 0 >= 0 (feasible, hv=1.0).
+        self.assertEqual(list(feas_hv_scalarized), [0.0, 0.0, 0.0, 1.0])
+
     def test_get_transformed_dimensionality(self) -> None:
         search_space = SearchSpace(
             parameters=[

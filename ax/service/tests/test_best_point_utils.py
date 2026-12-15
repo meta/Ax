@@ -950,6 +950,40 @@ class TestBestPointUtils(TestCase):
             df.index, feasible_series.index, check_names=False
         )
 
+    def test_is_row_feasible_scalarized_constraint(self) -> None:
+        """is_row_feasible evaluates multi-metric constraints across components."""
+        opt_config = OptimizationConfig(
+            objective=Objective(metric=Metric(name="obj"), minimize=False),
+            outcome_constraints=[
+                OutcomeConstraint(
+                    expression="2 * m1 + m2 <= 10.0",
+                    metric_name_to_signature={"m1": "m1", "m2": "m2"},
+                )
+            ],
+        )
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0, 1, 1, 2],
+                "arm_name": [
+                    "feasible",
+                    "feasible",
+                    "infeasible",
+                    "infeasible",
+                    "partial",
+                ],
+                "metric_name": ["m1", "m2", "m1", "m2", "m1"],
+                # feasible: 2*3 + 3 = 9 <= 10
+                # infeasible: 2*4 + 5 = 13 > 10 (sem=0)
+                # partial: missing m2 -> undetermined
+                "mean": [3.0, 3.0, 4.0, 5.0, 1.0],
+                "sem": [0.0, 0.0, 0.0, 0.0, 0.0],
+            }
+        )
+        feasible_series = is_row_feasible(
+            df=df, optimization_config=opt_config, undetermined_value=None
+        )
+        self.assertEqual(list(feasible_series), [True, True, False, False, None])
+
     def test_compare_to_baseline_select_baseline_name_default_first_trial(self) -> None:
         OBJECTIVE_METRIC = "objective"
         true_obj_metric = Metric(name=OBJECTIVE_METRIC, lower_is_better=True)

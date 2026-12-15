@@ -140,11 +140,14 @@ class TrialAnalysis(Analysis):
                 for n in optimization_config.objective.metric_names
                 if not is_preference_metric(n)
             ]
-            constraint_names = [
-                constraint.metric_names[0]
-                for constraint in optimization_config.outcome_constraints
-                if not is_preference_metric(constraint.metric_names[0])
-            ]
+            constraint_names = list(
+                dict.fromkeys(
+                    n
+                    for constraint in optimization_config.outcome_constraints
+                    for n in constraint.metric_names
+                    if not is_preference_metric(n)
+                )
+            )
             preference_objective_names = [
                 n
                 for n in optimization_config.objective.metric_names

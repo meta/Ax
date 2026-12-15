@@ -144,9 +144,13 @@ class TestFromString(TestCase):
             )
 
     def test_objective_constraint_on_single_objective_raises(self) -> None:
-        with self.assertRaisesRegex(
-            UserInputError, "Outcome constraints may not be placed"
-        ):
-            optimization_config_from_string(
-                objective_str="ne", outcome_constraint_strs=["ne >= 0"]
-            )
+        for constraint_str in ("ne >= 0", "qps + ne >= 0"):
+            with (
+                self.subTest(constraint_str=constraint_str),
+                self.assertRaisesRegex(
+                    UserInputError, "Outcome constraints may not be placed"
+                ),
+            ):
+                optimization_config_from_string(
+                    objective_str="ne", outcome_constraint_strs=[constraint_str]
+                )

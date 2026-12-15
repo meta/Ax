@@ -219,7 +219,12 @@ class ThompsonSampler(DiscreteGenerator):
         # sort each sample, take top k, and count
         sorted_idxs = np.argsort(samples, axis=0)  # shape (num_arms, samples)
         topk_idxs = sorted_idxs[-self.topk :, :]  # shape (topk, samples)
-        winner_arms, counts = np.unique(topk_idxs.flatten(), return_counts=True)
+        # Infeasible arms have objective value -inf in a sample. When fewer than
+        # topk arms are feasible in a sample, they must not be counted as winners.
+        topk_values = np.take_along_axis(samples, topk_idxs, axis=0)
+        winner_arms, counts = np.unique(
+            topk_idxs[np.isfinite(topk_values)], return_counts=True
+        )
         winner_counts[winner_arms] = counts
 
         weights = winner_counts / winner_counts.sum()

@@ -22,7 +22,7 @@ from ax.analysis.utils import (
     validate_experiment,
 )
 from ax.core.experiment import Experiment
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.trial_status import TrialStatus
 from ax.generation_strategy.generation_strategy import GenerationStrategy
 from pyre_extensions import none_throws, override
@@ -33,7 +33,7 @@ RESTRICTIVE_ARM_FRACTION: float = 0.9
 
 
 def _format_constraint_label(
-    outcome_constraint: OutcomeConstraint | ScalarizedOutcomeConstraint,
+    outcome_constraint: OutcomeConstraint,
     constraint_name: str,
 ) -> str:
     """
@@ -46,7 +46,7 @@ def _format_constraint_label(
     Returns:
         A formatted string like "capacity >= 3" or "latency <= 100".
     """
-    if isinstance(outcome_constraint, ScalarizedOutcomeConstraint):
+    if outcome_constraint.is_scalarized:
         # For scalarized constraints, use the string representation
         return str(outcome_constraint)
 
@@ -116,10 +116,13 @@ class ConstraintsFeasibilityAnalysis(Analysis):
             and experiment.optimization_config.outcome_constraints
         ):
             optimization_config = none_throws(experiment.optimization_config)
-            constraint_metric_names = [
-                outcome_constraint.metric_names[0]
-                for outcome_constraint in optimization_config.outcome_constraints
-            ]
+            constraint_metric_names = list(
+                dict.fromkeys(
+                    metric_name
+                    for outcome_constraint in optimization_config.outcome_constraints
+                    for metric_name in outcome_constraint.metric_names
+                )
+            )
 
             adapter_can_predict_validation_str = validate_adapter_can_predict(
                 experiment=experiment,
@@ -218,7 +221,7 @@ class ConstraintsFeasibilityAnalysis(Analysis):
         # Create a mapping from metric names to outcome constraints for formatting
         constraint_map = {}
         for oc in optimization_config.outcome_constraints:
-            if isinstance(oc, ScalarizedOutcomeConstraint):
+            if oc.is_scalarized:
                 constraint_map[str(oc)] = oc
             else:
                 # pyrefly: ignore [unsupported-operation]

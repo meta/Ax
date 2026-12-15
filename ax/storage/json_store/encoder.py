@@ -114,7 +114,9 @@ def object_to_json(
             "value": datetime.datetime.strftime(obj, "%Y-%m-%d %H:%M:%S.%f"),
         }
     elif _type is pd.DataFrame:
-        return {"__type": _type.__name__, "value": obj.to_json()}
+        # pandas' default double_precision is 10 decimal places, which turns
+        # small floats (e.g. a metric mean of 1e-12) into 0.0; 15 is its maximum.
+        return {"__type": _type.__name__, "value": obj.to_json(double_precision=15)}
     elif issubclass(_type, enum.Enum):
         return {"__type": _type.__name__, "name": obj.name}
     elif _type is np.ndarray or issubclass(_type, np.ndarray):

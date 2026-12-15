@@ -70,14 +70,14 @@ class BilogY(Transform):
             scalarized_metrics = {
                 sig
                 for oc in constraints
-                if len(oc.metric_weights) > 1
+                if oc.is_scalarized
                 for sig in oc.metric_signatures
             }
             # TODO @deriksson: Add support for relative outcome constraints
             self.metric_to_bound: dict[str, float] = {
                 sig: oc.bound
                 for oc in constraints
-                if not oc.relative and len(oc.metric_weights) == 1
+                if not oc.relative and not oc.is_scalarized
                 for sig in oc.metric_signatures
                 if sig not in scalarized_metrics
             }

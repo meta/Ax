@@ -1712,6 +1712,36 @@ class ExperimentTest(TestCase):
         self.assertEqual(goal_by_name["metric_a"], "maximize")
         self.assertEqual(goal_by_name["metric_b"], "minimize")
 
+    def test_metric_config_summary_df_scalarized_constraint(self) -> None:
+        """Scalarized constraints mark every component metric with the expression."""
+        expr = "2 * m1 + m2 <= 10"
+        experiment = Experiment(
+            search_space=get_search_space(),
+            optimization_config=OptimizationConfig(
+                objective=Objective(
+                    expression="obj",
+                    metric_name_to_signature={"obj": "obj"},
+                ),
+                outcome_constraints=[
+                    OutcomeConstraint(
+                        expression=expr,
+                        metric_name_to_signature={"m1": "m1", "m2": "m2"},
+                    )
+                ],
+            ),
+            tracking_metrics=[
+                Metric(name="obj", lower_is_better=False),
+                Metric(name="m1"),
+                Metric(name="m2"),
+            ],
+        )
+        df = experiment.metric_config_summary_df
+        goal_by_name = dict(zip(df["Name"], df["Goal"]))
+        bound_by_name = dict(zip(df["Name"], df["Bound"]))
+        for name in ("m1", "m2"):
+            self.assertEqual(goal_by_name[name], "constrain")
+            self.assertEqual(bound_by_name[name], expr)
+
     def test_arms_by_signature_for_deduplication(self) -> None:
         experiment = self.experiment
         trial = experiment.new_trial()

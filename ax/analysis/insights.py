@@ -107,10 +107,13 @@ class InsightsAnalysis(Analysis):
         optimization_config = none_throws(experiment.optimization_config)
 
         objective_names = optimization_config.objective.metric_names
-        constraint_names = [
-            constraint.metric_names[0]
-            for constraint in optimization_config.outcome_constraints
-        ]
+        constraint_names = list(
+            dict.fromkeys(
+                metric_name
+                for constraint in optimization_config.outcome_constraints
+                for metric_name in constraint.metric_names
+            )
+        )
 
         # Build human-readable labels for preference metrics so sensitivity
         # plots show "Learned Preference Utility" instead of the raw metric

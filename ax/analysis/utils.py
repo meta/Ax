@@ -20,7 +20,7 @@ from ax.core.batch_trial import BatchTrial
 from ax.core.experiment import Experiment
 from ax.core.generator_run import GeneratorRun
 from ax.core.observation import ObservationFeatures
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.trial_status import TrialStatus
 from ax.core.types import ComparisonOp
 from ax.core.utils import get_target_trial_index
@@ -613,10 +613,10 @@ def _extract_generation_node_name(trial: BaseTrial, arm: Arm) -> str:
 
 def _get_scalarized_constraint_mean_and_sem(
     df: pd.DataFrame,
-    constraint: ScalarizedOutcomeConstraint,
+    constraint: OutcomeConstraint,
 ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]:
     """
-    Compute the combined mean and SEM for a ScalarizedOutcomeConstraint.
+    Compute the combined mean and SEM for a weighted outcome constraint.
 
     For independent random variables:
       combined_mean = sum(weight_i * mean_i)
@@ -624,7 +624,7 @@ def _get_scalarized_constraint_mean_and_sem(
 
     Args:
         df: DataFrame with "{metric_name}_mean" and "{metric_name}_sem" columns.
-        constraint: The ScalarizedOutcomeConstraint.
+        constraint: A weighted outcome constraint.
 
     Returns:
         Tuple of (combined_mean, combined_sem) as numpy arrays.
@@ -635,7 +635,7 @@ def _get_scalarized_constraint_mean_and_sem(
     combined_var = np.zeros(n_rows)
     all_metrics_present = True
 
-    for metric_name, weight in constraint.metric_weights:
+    for metric_name, weight in constraint.metric_name_to_weight.items():
         mean_col = f"{metric_name}_mean"
         sem_col = f"{metric_name}_sem"
 
@@ -695,7 +695,7 @@ def _prepare_p_feasible(
     for oc in outcome_constraints:
         df_constraint = none_throws(rel_df if oc.relative else df)
 
-        if isinstance(oc, ScalarizedOutcomeConstraint):
+        if oc.is_scalarized:
             mean, sem = _get_scalarized_constraint_mean_and_sem(df_constraint, oc)
             means.append(mean.tolist())
             sigmas.append(sem.tolist())
@@ -782,7 +782,7 @@ def _prepare_p_feasible_per_constraint(
     for oc in outcome_constraints:
         df_constraint = none_throws(rel_df if oc.relative else df)
 
-        if isinstance(oc, ScalarizedOutcomeConstraint):
+        if oc.is_scalarized:
             mean, sigma = _get_scalarized_constraint_mean_and_sem(df_constraint, oc)
             oc_display_name = str(oc)
         else:
@@ -1192,11 +1192,7 @@ def validate_outcome_constraints(
             "and constraints) to compute outcome constraints."
         )
 
-    outcome_constraint_metrics = [
-        outcome_constraint.metric_names[0]
-        for outcome_constraint in optimization_config.outcome_constraints
-    ]
-    if len(outcome_constraint_metrics) == 0:
+    if len(optimization_config.outcome_constraints) == 0:
         return (
             "The experiment must have at least one OutcomeConstraint (a metric "
             "constraint defined in the optimization config) to calculate probability "

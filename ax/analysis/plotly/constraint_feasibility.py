@@ -27,7 +27,6 @@ from ax.analysis.utils import (
 )
 from ax.core.arm import Arm
 from ax.core.experiment import Experiment
-from ax.core.outcome_constraint import ScalarizedOutcomeConstraint
 from ax.core.trial_status import TrialStatus
 from ax.generation_strategy.generation_strategy import GenerationStrategy
 from ax.utils.common.logger import get_logger
@@ -106,12 +105,15 @@ class ConstraintFeasibilityPlot(Analysis):
         if outcome_constraints_validation_str is not None:
             return outcome_constraints_validation_str
 
-        outcome_constraint_metrics = [
-            outcome_constraint.metric_names[0]
-            for outcome_constraint in none_throws(
-                experiment.optimization_config
-            ).outcome_constraints
-        ]
+        outcome_constraint_metrics = list(
+            dict.fromkeys(
+                metric_name
+                for outcome_constraint in none_throws(
+                    experiment.optimization_config
+                ).outcome_constraints
+                for metric_name in outcome_constraint.metric_names
+            )
+        )
 
         # Ensure that we either can predict the outcome constraint metrics or that we
         # have observations for them.
@@ -152,10 +154,13 @@ class ConstraintFeasibilityPlot(Analysis):
             relevant_adapter = None
 
         # Collect all metrics and compute
-        constraint_metric_names = [
-            outcome_constraint.metric_names[0]
-            for outcome_constraint in optimization_config.outcome_constraints
-        ]
+        constraint_metric_names = list(
+            dict.fromkeys(
+                metric_name
+                for outcome_constraint in optimization_config.outcome_constraints
+                for metric_name in outcome_constraint.metric_names
+            )
+        )
         objective_metric_names = optimization_config.objective.metric_names
         all_metric_names = list(set(constraint_metric_names + objective_metric_names))
 
@@ -239,7 +244,7 @@ def _get_constraint_names(
     """
     constraint_names = []
     for oc in outcome_constraints:
-        if isinstance(oc, ScalarizedOutcomeConstraint):
+        if oc.is_scalarized:
             constraint_names.append(str(oc))
         else:
             constraint_names.append(oc.metric_names[0])
@@ -260,7 +265,7 @@ def _format_constraint_label(
     Returns:
         A formatted string like "capacity >= 3" or "latency <= 100".
     """
-    if isinstance(outcome_constraint, ScalarizedOutcomeConstraint):
+    if outcome_constraint.is_scalarized:
         # For scalarized constraints, use the string representation
         return str(outcome_constraint)
 

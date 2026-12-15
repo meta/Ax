@@ -3007,6 +3007,26 @@ class TestAxOrchestrator(TestCase):
         ):
             orchestrator.run_n_trials(max_trials=1)
 
+        # Scalarized constraint formats with its full expression in the error.
+        experiment.add_tracking_metric(
+            BraninMetric(name="branin_c", param_names=["x1", "x2"], noise_sd=0.0)
+        )
+        none_throws(experiment.optimization_config).outcome_constraints = [
+            OutcomeConstraint(
+                expression="branin_e + branin_c >= 1000.0",
+                metric_name_to_signature={
+                    "branin_e": "branin_e",
+                    "branin_c": "branin_c",
+                },
+            )
+        ]
+        experiment.attach_data(experiment.fetch_data())
+        with self.assertRaisesRegex(
+            StatusQuoInfeasibleError,
+            r"branin_e \+ branin_c >= 1000\.0",
+        ):
+            orchestrator.run_n_trials(max_trials=1)
+
 
 class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
     # After D80128678, choose_generation_strategy_legacy returns node-based GS.

@@ -169,7 +169,7 @@ class PowerTransformY(Transform):
 
         new_outcome_constraints = []
         for c in optimization_config.outcome_constraints:
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 intersection = set(c_sigs) & set(self.metric_signatures)
                 if intersection:
@@ -210,7 +210,7 @@ class PowerTransformY(Transform):
         if isinstance(optimization_config, MultiObjectiveOptimizationConfig):
             new_thresholds = []
             for c in optimization_config.objective_thresholds:
-                if len(c.metric_names) > 1:
+                if c.is_scalarized:
                     c_sigs = c.metric_signatures
                     intersection = set(c_sigs) & set(self.metric_signatures)
                     if intersection:
@@ -263,7 +263,7 @@ class PowerTransformY(Transform):
     ) -> list[OutcomeConstraint]:
         result = []
         for c in outcome_constraints:
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 raise ValueError("ScalarizedOutcomeConstraint not supported here")
             else:
                 c_sig = c.metric_signatures[0]

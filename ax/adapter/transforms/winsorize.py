@@ -312,7 +312,7 @@ def _obtain_cutoffs_from_outcome_constraints(
     """Get all outcome constraints (non-scalarized) for a given metric."""
     # Check for scalarized outcome constraints for the given metric
     if any(
-        len(oc.metric_weights) > 1 and metric_signature in oc.metric_signatures
+        oc.is_scalarized and metric_signature in oc.metric_signatures
         for oc in optimization_config.outcome_constraints
     ):
         warnings.warn(
@@ -339,7 +339,7 @@ def _get_non_scalarized_outcome_constraints(
     return [
         oc
         for oc in optimization_config.outcome_constraints
-        if len(oc.metric_weights) == 1 and oc.metric_signatures[0] == metric_signature
+        if not oc.is_scalarized and oc.metric_signatures[0] == metric_signature
     ]
 
 

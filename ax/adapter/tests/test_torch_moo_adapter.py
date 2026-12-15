@@ -430,6 +430,47 @@ class MultiObjectiveTorchAdapterTest(TestCase):
                 )
                 self.assertTrue(predicted_hv >= 0)
 
+    def test_hypervolume_one_selected_metric_with_partial_thresholds(self) -> None:
+        """Measure the latency interval without requiring an accuracy threshold."""
+        optimization_config = MultiObjectiveOptimizationConfig(
+            objective=Objective(
+                expression="acc, -lat",
+                metric_name_to_signature={"acc": "acc", "lat": "lat"},
+            ),
+            objective_thresholds=[
+                OutcomeConstraint(
+                    expression="lat <= 8",
+                    metric_name_to_signature={"lat": "lat"},
+                )
+            ],
+        )
+        for latencies, expected in (
+            ((5.0, 2.0), 6.0),
+            ((10.0, 9.0), 0.0),
+            ((9.0, 8.0), 0.0),
+        ):
+            exp = get_experiment_with_observations(
+                observations=[(0.9, latencies[0]), (0.8, latencies[1])],
+                optimization_config=optimization_config,
+            )
+            generator = BoTorchGenerator()
+            with patch.object(generator, "fit"):
+                adapter = TorchAdapter(
+                    experiment=exp, generator=generator, transforms=[]
+                )
+            observations = adapter.get_training_data().convert_to_list_of_observations()
+            with patch.object(
+                adapter,
+                "_predict_observation_data",
+                return_value=[obs.data for obs in observations],
+            ):
+                for compute in (observed_hypervolume, predicted_hypervolume):
+                    with self.subTest(latencies=latencies, compute=compute.__name__):
+                        self.assertEqual(
+                            compute(adapter=adapter, selected_metrics=["lat"]),
+                            expected,
+                        )
+
     def test_hypervolume_cuda(self) -> None:
         if torch.cuda.is_available():
             self.test_hypervolume(cuda=True)

@@ -558,10 +558,14 @@ def is_row_feasible(
     """Determine whether arms satisfy outcome constraints based on observed data.
 
     Evaluates each arm's feasibility by checking if its associated metrics' 95%
-    confidence intervals satisfy all outcome constraints. Returns False for arms
-    where we are 95% confident that at least one constraint is violated, True for
-    arms that satisfy all constraints, and undetermined_value for arms where
-    feasibility cannot be conclusively determined.
+    confidence intervals satisfy all outcome constraints. For scalarized
+    (multi-metric) constraints, observations are grouped by ``arm_name`` (and
+    ``trial_index`` when present) and evaluated using the weighted mean and
+    independent-metric SEM combination ``sqrt(sum((w_i * sem_i)^2))`` against
+    the 95% CI bound. Returns False for arms where we are 95% confident that at
+    least one constraint is violated, True for arms that satisfy all
+    constraints, and undetermined_value for arms where feasibility cannot be
+    conclusively determined.
 
     Args:
         df: DataFrame of arm data with required columns: "metric_name", "mean",
@@ -601,8 +605,13 @@ def is_row_feasible(
     # Bounds computed for 95% confidence interval on Normal distribution
     lower_bound = df["mean"] - sems * 1.96
     upper_bound = df["mean"] + sems * 1.96
-    # TODO: Support scalarized outcome constraints by getting weights and scalarizing
-    # the bounds here.
+
+    single_metric_constraints = [
+        oc for oc in optimization_config.all_constraints if not oc.is_scalarized
+    ]
+    scalarized_constraints = [
+        oc for oc in optimization_config.all_constraints if oc.is_scalarized
+    ]
 
     # Nested function from OC -> Mask for consumption in later map/reduce from
     # [OC] -> Mask. Constraint relativity is handled inside so long as relative bounds
@@ -629,7 +638,9 @@ def is_row_feasible(
     # conclusively.
     has_missing_metric_mask = pd.Series([False] * len(df), index=df.index)
     constrained_metric_names = {
-        oc.metric_names[0] for oc in optimization_config.all_constraints
+        metric_name
+        for oc in optimization_config.all_constraints
+        for metric_name in oc.metric_names
     }
     for arm_name, arm_group in df.groupby("arm_name"):
         metrics_for_arm = set(arm_group["metric_name"].unique())
@@ -643,18 +654,54 @@ def is_row_feasible(
                 df["arm_name"] == arm_name
             )
 
-    # Computing feasibility on a per-row (metric-arm-combination) basis.
-    is_feasible_per_constraint_list = [
-        compute_feasibility_per_constraint(oc=oc)
-        for oc in optimization_config.all_constraints
-    ]
-    # stacking the feasibility masks for each constraint an checking if all are feasible
-    is_feasible_mask = pd.DataFrame(is_feasible_per_constraint_list).all(axis=0)
+    # Computing feasibility on a per-row (metric-arm-combination) basis for
+    # single-metric constraints.
+    if single_metric_constraints:
+        is_feasible_per_constraint_list = [
+            compute_feasibility_per_constraint(oc=oc)
+            for oc in single_metric_constraints
+        ]
+        is_feasible_mask = pd.DataFrame(is_feasible_per_constraint_list).all(axis=0)
+        infeasible_df = df[~is_feasible_mask & ~is_na_mask]
+        infeasible_arm_names = set(infeasible_df["arm_name"].unique())
+    else:
+        infeasible_arm_names = set()
 
-    # can definititively determine infeasibility for all rows that are evaluated
-    # infeasible (~is_feasible_mask) based on available data (~is_na_mask).
-    infeasible_df = df[~is_feasible_mask & ~is_na_mask]
-    infeasible_arm_names = set(infeasible_df["arm_name"].unique())
+    # Evaluate scalarized constraints per (arm_name[, trial_index]) using the
+    # combined mean and independent-metric SEM.
+    if scalarized_constraints:
+        group_cols = (
+            ["arm_name", "trial_index"] if "trial_index" in df.columns else ["arm_name"]
+        )
+        for group_key, group_df in df.groupby(group_cols):
+            arm_name = group_key[0] if isinstance(group_key, tuple) else group_key
+            if arm_name in infeasible_arm_names:
+                continue
+            deduped = group_df.drop_duplicates(subset="metric_name").set_index(
+                "metric_name"
+            )
+            metric_means = deduped["mean"]
+            metric_sems = deduped["sem"].fillna(0)
+            for oc in scalarized_constraints:
+                if any(
+                    m not in metric_means.index or pd.isna(metric_means.loc[m])
+                    for m in oc.metric_names
+                ):
+                    continue
+                combined_mean = 0.0
+                combined_var = 0.0
+                for m_name, weight in oc.metric_name_to_weight.items():
+                    combined_mean += weight * float(metric_means.loc[m_name])
+                    combined_var += (weight * float(metric_sems.loc[m_name])) ** 2
+                combined_sem = float(np.sqrt(combined_var))
+                if oc.op == ComparisonOp.GEQ:
+                    is_feas = combined_mean + combined_sem * 1.96 >= float(oc.bound)
+                else:
+                    is_feas = combined_mean - combined_sem * 1.96 <= float(oc.bound)
+                if not is_feas:
+                    infeasible_arm_names.add(arm_name)
+                    break
+
     # Can't determine feasibility for rows that are not definitively infeasible
     # and that have missing values (NaN or missing metrics).
     na_df = df[has_missing_metric_mask | is_na_mask]
