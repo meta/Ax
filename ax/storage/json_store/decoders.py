@@ -456,6 +456,8 @@ def choice_parameter_from_json(
     sort_values: bool | None = None,
     log_scale: bool | None = None,
     dependents: dict[TParamValue, list[str]] | None = None,
+    backfill_value: TParamValue = None,
+    default_value: TParamValue = None,
 ) -> ChoiceParameter:
     # JSON converts dictionary keys to strings. We need to convert them back.
     if dependents is not None:
@@ -492,6 +494,8 @@ def choice_parameter_from_json(
         sort_values=sort_values,
         log_scale=log_scale,
         dependents=dependents,
+        backfill_value=backfill_value,
+        default_value=default_value,
     )
 
 
@@ -502,6 +506,8 @@ def fixed_parameter_from_json(
     is_fidelity: bool = False,
     target_value: TParamValue = None,
     dependents: dict[TParamValue, list[str]] | None = None,
+    backfill_value: TParamValue = None,
+    default_value: TParamValue = None,
 ) -> FixedParameter:
     # JSON converts dictionary keys to strings. We need to convert them back.
     if dependents is not None:
@@ -519,6 +525,8 @@ def fixed_parameter_from_json(
         is_fidelity=is_fidelity,
         target_value=target_value,
         dependents=dependents,
+        backfill_value=backfill_value,
+        default_value=default_value,
     )
 
 

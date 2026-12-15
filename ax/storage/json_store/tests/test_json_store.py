@@ -57,7 +57,12 @@ from ax.core.optimization_config import (
     PreferenceOptimizationConfig,
 )
 from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
-from ax.core.parameter import ChoiceParameter, ParameterType
+from ax.core.parameter import (
+    ChoiceParameter,
+    FixedParameter,
+    ParameterType,
+    RangeParameter,
+)
 from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.runner import Runner
 from ax.core.types import ComparisonOp
@@ -2259,6 +2264,61 @@ class JSONStoreTest(TestCase):
                 for warning in cm.output
             )
         )
+
+    def test_parameter_backfill_and_default_value_round_trip(self) -> None:
+        """``backfill_value`` and ``default_value`` (set when a parameter is
+        disabled) must survive a JSON round trip for range, choice and fixed
+        parameters."""
+        parameters = [
+            RangeParameter(
+                name="r",
+                parameter_type=ParameterType.FLOAT,
+                lower=0.0,
+                upper=1.0,
+                backfill_value=0.0,
+                default_value=0.5,
+            ),
+            ChoiceParameter(
+                name="c",
+                parameter_type=ParameterType.STRING,
+                values=["a", "b"],
+                backfill_value="a",
+                default_value="b",
+            ),
+            FixedParameter(
+                name="f",
+                parameter_type=ParameterType.INT,
+                value=3,
+                backfill_value=3,
+                default_value=3,
+            ),
+        ]
+        for parameter in parameters:
+            with self.subTest(parameter=parameter.name):
+                loaded = object_from_json(
+                    object_to_json(
+                        parameter,
+                        encoder_registry=CORE_ENCODER_REGISTRY,
+                        class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+                    ),
+                    decoder_registry=CORE_DECODER_REGISTRY,
+                    class_decoder_registry=CORE_CLASS_DECODER_REGISTRY,
+                )
+                self.assertEqual(loaded.backfill_value, parameter.backfill_value)
+                self.assertEqual(loaded.default_value, parameter.default_value)
+                self.assertTrue(loaded.is_disabled)
+
+    def test_parameter_json_omits_unset_backfill_and_default(self) -> None:
+        parameters = [
+            RangeParameter("r", ParameterType.FLOAT, 0.0, 1.0),
+            ChoiceParameter("c", ParameterType.STRING, ["a", "b"]),
+            FixedParameter("f", ParameterType.INT, 3),
+        ]
+        for parameter in parameters:
+            with self.subTest(parameter=parameter.name):
+                parameter_json = object_to_json(parameter)
+                self.assertNotIn("backfill_value", parameter_json)
+                self.assertNotIn("default_value", parameter_json)
 
     def test_arm_parameter_values_cast_to_parameter_type(self) -> None:
         """Test that arm parameter values are cast to the appropriate type on load."""
