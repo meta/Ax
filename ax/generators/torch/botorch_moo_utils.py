@@ -89,6 +89,7 @@ def pareto_frontier_evaluator(
         objective_thresholds:  A tensor containing thresholds forming a reference point
             from which to calculate pareto frontier hypervolume. Points that do not
             dominate the objective_thresholds contribute nothing to hypervolume.
+            Objectives whose threshold is NaN are not used to filter points.
         X: A `n x d` tensor of features to evaluate.
         Y: A `n x m` tensor of outcomes to use instead of predictions.
         Yvar: A `n x m x m` tensor of input covariances (NaN if unobserved).
@@ -124,8 +125,11 @@ def pareto_frontier_evaluator(
     indx_frontier = torch.arange(Y.shape[0], dtype=torch.long, device=Y.device)
 
     # Filter Y, Yvar, Y_obj to items that dominate all objective thresholds
+    # Objectives without a threshold (NaN) do not filter out any points.
     if objective_thresholds is not None:
-        objective_thresholds_mask = torch.all(Y_obj >= objective_thresholds, dim=1)
+        objective_thresholds_mask = torch.all(
+            (Y_obj >= objective_thresholds) | objective_thresholds.isnan(), dim=1
+        )
         Y = Y[objective_thresholds_mask]
         Yvar = Yvar[objective_thresholds_mask]
         Y_obj = Y_obj[objective_thresholds_mask]
