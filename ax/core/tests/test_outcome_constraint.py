@@ -234,6 +234,31 @@ class OutcomeConstraintTest(TestCase):
         self.assertEqual(oc3.bound, 0.0)
         self.assertTrue(oc3.relative)
 
+        oc4 = OutcomeConstraint(
+            expression="latency estimate - p95 <= 0.95 * baseline",
+            metric_name_to_signature={"latency estimate - p95": "latency_p95"},
+        )
+        self.assertEqual(oc4.metric_names, ["latency estimate - p95"])
+        self.assertEqual(oc4.bound, -5.0)
+        self.assertTrue(oc4.relative)
+
+    def test_baseline_in_metric_name(self) -> None:
+        for name in ("baseline_latency", "model.baseline", "latency vs baseline"):
+            for rhs, bound, relative in (
+                ("10", 10.0, False),
+                ("0.95 * baseline", -5.0, True),
+                ("0 * baseline", -100.0, True),
+            ):
+                with self.subTest(name=name, rhs=rhs):
+                    constraint = OutcomeConstraint(
+                        expression=f"{name} <= {rhs}",
+                        metric_name_to_signature={name: name},
+                    )
+                    self.assertEqual(constraint.metric_names, [name])
+                    self.assertEqual(constraint.op, ComparisonOp.LEQ)
+                    self.assertEqual(constraint.bound, bound)
+                    self.assertEqual(constraint.relative, relative)
+
     def test_metric_name_to_weight(self) -> None:
         """metric_name_to_weight maps metric names (not signatures) to weights."""
         single = OutcomeConstraint(

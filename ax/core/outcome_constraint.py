@@ -17,10 +17,10 @@ from ax.core.metric import Metric
 from ax.core.types import ComparisonOp
 from ax.exceptions.core import UserInputError
 from ax.utils.common.base import SortableBase
-from ax.utils.common.string_utils import unsanitize_name
+from ax.utils.common.string_utils import sanitize_name, unsanitize_name
 from ax.utils.common.sympy import (
     build_constraint_expression_str,
-    extract_coefficient_dict_from_inequality,
+    extract_coefficient_dict_from_sanitized_inequality,
 )
 
 
@@ -402,26 +402,30 @@ def _parse_constraint_expression(
             the bound's value will be ``(1 + bound / 100.0) * baseline``.
         * Whether the bound is relative to the status-quo arm.
     """
-    # Step 1: Detect and strip "baseline" before sympy parsing.
-    # This avoids sympy's direction-dependent normalization affecting the
-    # coefficient sign of the baseline term.
-    is_relative = False
-    if "baseline" in expression_str:
-        is_relative = True
-        # Try to strip "* baseline" (with optional whitespace)
-        cleaned = re.sub(r"\s*\*\s*baseline\b", "", expression_str)
-        if cleaned != expression_str:
-            expression_str = cleaned
-        else:
-            # Standalone "baseline" (no multiplier) means multiplier = 1
-            expression_str = re.sub(r"\bbaseline\b", "1", expression_str)
+    # Ax's sanitizer turns metric names into identifiers before we look for the
+    # reserved baseline identifier.
+    sanitized = sanitize_name(expression_str, sanitize_parens=True)
+    baseline_token = r"\bbaseline\b"
+    sanitized, baseline_count = re.subn(baseline_token, "1", sanitized)
+    is_relative = baseline_count > 0
+    if (
+        is_relative
+        and len(re.findall(baseline_token, expression_str)) == baseline_count
+    ):
+        # Preserve how the sanitizer interprets metric names when the baseline
+        # multiplier is removed before sanitization.
+        rewritten, n_stripped = re.subn(
+            rf"\s*\*\s*{baseline_token}", "", expression_str
+        )
+        if not n_stripped:
+            rewritten = re.sub(baseline_token, "1", expression_str)
+        sanitized = sanitize_name(rewritten, sanitize_parens=True)
 
-    # Step 2: Parse with sympy (no baseline symbol)
-    coefficient_dict = extract_coefficient_dict_from_inequality(
-        inequality_str=expression_str
+    coefficient_dict = extract_coefficient_dict_from_sanitized_inequality(
+        sanitized, original_expression=expression_str
     )
 
-    # Step 3: Extract metrics and bound
+    # Extract metrics and bound.
     constraint_dict: dict[str, float] = {}
     bound = 0.0
     for term, coefficient in coefficient_dict.items():
@@ -435,7 +439,7 @@ def _parse_constraint_expression(
                 f"Only linear outcome constraints are supported, found {expression_str}"
             )
 
-    # Step 4: Normalize and convert multiplier -> percentage for relative
+    # Normalize the bound and convert relative multipliers to percentages.
     if len(constraint_dict) == 1:
         term, coefficient = next(iter(constraint_dict.items()))
         bound = bound / coefficient + 0.0  # +0.0 normalizes -0.0 to 0.0
