@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from ax.early_stopping.dispatch import get_default_ess_or_none
 from ax.early_stopping.strategies.percentile import PercentileEarlyStoppingStrategy
