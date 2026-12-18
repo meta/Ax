@@ -4,8 +4,6 @@
 # LICENSE file in the root directory of this source tree.
 
 
-# pyre-strict
-
 import pandas as pd
 from ax.analysis.healthcheck.healthcheck_analysis import HealthcheckStatus
 from ax.analysis.healthcheck.no_effects_analysis import TestOfNoEffectAnalysis

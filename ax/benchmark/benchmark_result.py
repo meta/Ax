@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 # NOTE: Do not add `from __future__ import annotations` to this file. Adding
 # `annotations` postpones evaluation of types and will break FBLearner's usage of

@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from ax.analysis.plotly.surface.slice import compute_slice_adhoc, SlicePlot
 from ax.core.trial import Trial
