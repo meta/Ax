@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 from ax.api.utils.instantiation.from_string import optimization_config_from_string
 from ax.core.objective import Objective
 from ax.core.optimization_config import (
