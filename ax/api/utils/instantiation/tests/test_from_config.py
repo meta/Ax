@@ -154,6 +154,57 @@ class TestFromConfig(TestCase):
                 )
             )
 
+    def test_create_range_parameter_step_size_precision(self) -> None:
+        # Regression test for floating-point drift and upper-bound overshoot
+        # (e.g., bounds = (8, 9.8), step_size = 0.1)
+        float_step_config = RangeParameterConfig(
+            name="float_step_param",
+            parameter_type="float",
+            bounds=(8, 9.8),
+            step_size=0.1,
+        )
+        param = parameter_from_config(config=float_step_config)
+        self.assertIsInstance(param, ChoiceParameter)
+        assert isinstance(param, ChoiceParameter)
+
+        expected_values = [
+            8.0,
+            8.1,
+            8.2,
+            8.3,
+            8.4,
+            8.5,
+            8.6,
+            8.7,
+            8.8,
+            8.9,
+            9.0,
+            9.1,
+            9.2,
+            9.3,
+            9.4,
+            9.5,
+            9.6,
+            9.7,
+            9.8,
+        ]
+
+        self.assertEqual(param.values, expected_values)
+        for val in expected_values:
+            self.assertTrue(param.validate(val))
+
+        int_step_config = RangeParameterConfig(
+            name="int_step_param",
+            parameter_type="int",
+            bounds=(0, 10),
+            step_size=2,
+        )
+        int_param = parameter_from_config(config=int_step_config)
+        self.assertIsInstance(int_param, ChoiceParameter)
+        assert isinstance(int_param, ChoiceParameter)
+        self.assertEqual(int_param.values, [0, 2, 4, 6, 8, 10])
+        self.assertTrue(all(isinstance(v, int) for v in int_param.values))
+
     def test_create_choice_parameter(self) -> None:
         es = ExitStack()
         ws = es.enter_context(warnings.catch_warnings(record=True))

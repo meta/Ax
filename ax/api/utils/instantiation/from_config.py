@@ -6,6 +6,7 @@
 # pyre-strict
 
 
+from decimal import Decimal
 from typing import cast
 
 import numpy as np
@@ -54,10 +55,20 @@ def parameter_from_config(
                     "step size."
                 )
 
+            num_steps = round((upper - lower) / step_size)
+            d_lower = Decimal(str(lower))
+            d_upper = Decimal(str(upper))
+            d_step = Decimal(str(step_size))
+            parameter_type = _parameter_type_converter(config.parameter_type)
+            d_values = [d_lower + i * d_step for i in range(num_steps)] + [d_upper]
+            values: list[TParamValue] = [
+                int(val) if parameter_type == CoreParameterType.INT else float(val)
+                for val in d_values
+            ]
             return ChoiceParameter(
                 name=config.name,
-                parameter_type=_parameter_type_converter(config.parameter_type),
-                values=[*np.arange(lower, upper + step_size, step_size)],
+                parameter_type=parameter_type,
+                values=values,
                 is_ordered=True,
             )
 
