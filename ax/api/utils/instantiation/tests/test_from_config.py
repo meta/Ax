@@ -7,6 +7,7 @@
 
 import warnings
 from contextlib import ExitStack
+from decimal import localcontext
 
 from ax.api.configs import ChoiceParameterConfig, RangeParameterConfig
 from ax.api.utils.instantiation.from_config import (
@@ -19,6 +20,7 @@ from ax.core.experiment import Experiment
 from ax.core.parameter import (
     ChoiceParameter,
     FixedParameter,
+    MAX_VALUES_CHOICE_PARAM,
     ParameterType as CoreParameterType,
     RangeParameter,
 )
@@ -163,9 +165,10 @@ class TestFromConfig(TestCase):
             bounds=(8, 9.8),
             step_size=0.1,
         )
-        param = parameter_from_config(config=float_step_config)
-        self.assertIsInstance(param, ChoiceParameter)
-        assert isinstance(param, ChoiceParameter)
+        with localcontext(prec=1):
+            param = assert_is_instance(
+                parameter_from_config(config=float_step_config), ChoiceParameter
+            )
 
         expected_values = [
             8.0,
@@ -199,11 +202,51 @@ class TestFromConfig(TestCase):
             bounds=(0, 10),
             step_size=2,
         )
-        int_param = parameter_from_config(config=int_step_config)
-        self.assertIsInstance(int_param, ChoiceParameter)
-        assert isinstance(int_param, ChoiceParameter)
+        int_param = assert_is_instance(
+            parameter_from_config(config=int_step_config), ChoiceParameter
+        )
         self.assertEqual(int_param.values, [0, 2, 4, 6, 8, 10])
         self.assertTrue(all(isinstance(v, int) for v in int_param.values))
+
+    def test_create_stepped_range_parameter_with_rounded_bound(self) -> None:
+        param = assert_is_instance(
+            parameter_from_config(
+                config=RangeParameterConfig(
+                    name="x",
+                    parameter_type="float",
+                    bounds=(0, 4.0001e-5),
+                    step_size=1e-5,
+                )
+            ),
+            ChoiceParameter,
+        )
+        self.assertEqual(param.values, [0.0, 1e-5, 2e-5, 3e-5, 4e-5])
+
+    def test_create_stepped_range_parameter_choice_limit(self) -> None:
+        param = assert_is_instance(
+            parameter_from_config(
+                config=RangeParameterConfig(
+                    name="x",
+                    parameter_type="int",
+                    bounds=(0, MAX_VALUES_CHOICE_PARAM - 1),
+                    step_size=1,
+                )
+            ),
+            ChoiceParameter,
+        )
+        self.assertEqual(len(param.values), MAX_VALUES_CHOICE_PARAM)
+
+        with self.assertRaisesRegex(
+            UserInputError, f"supports at most {MAX_VALUES_CHOICE_PARAM} choices"
+        ):
+            parameter_from_config(
+                config=RangeParameterConfig(
+                    name="x",
+                    parameter_type="float",
+                    bounds=(0, 1),
+                    step_size=1e-20,
+                )
+            )
 
     def test_create_choice_parameter(self) -> None:
         es = ExitStack()
