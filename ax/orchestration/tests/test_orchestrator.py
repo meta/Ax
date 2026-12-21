@@ -28,6 +28,7 @@ from ax.core.data import Data, MAP_KEY
 from ax.core.experiment import Experiment
 from ax.core.experiment_status import ExperimentStatus
 from ax.core.generator_run import GeneratorRun
+from ax.core.map_metric import MapMetric
 from ax.core.metric import Metric, MetricFetchE
 from ax.core.multi_type_experiment import MultiTypeExperiment
 from ax.core.objective import Objective
@@ -362,6 +363,25 @@ class TestAxOrchestrator(TestCase):
                 experiment=self.branin_experiment_no_impl_runner_or_metrics,
                 # pyrefly: ignore [bad-argument-type]
                 generation_strategy=generation_strategy,
+                options=OrchestratorOptions(
+                    total_trials=10, **self.orchestrator_options_kwargs
+                ),
+                db_settings=self.db_settings_if_always_needed,
+            )
+
+    def test_init_with_base_map_metric_with_runner(self) -> None:
+        # `Client.configure_optimization` registers base `MapMetric`-s, which
+        # stay on the experiment until `Client.configure_metrics` replaces them.
+        experiment = self.branin_experiment_no_impl_runner_or_metrics
+        experiment.runner = self.runner
+        experiment.update_metric(MapMetric(name="branin"))
+        with self.assertRaisesRegex(
+            UnsupportedError,
+            ".*Metrics {'branin'} do not implement fetching logic.",
+        ):
+            Orchestrator(
+                experiment=experiment,
+                generation_strategy=self.sobol_MBM_GS,
                 options=OrchestratorOptions(
                     total_trials=10, **self.orchestrator_options_kwargs
                 ),
