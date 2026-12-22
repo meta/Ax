@@ -394,49 +394,35 @@ class LogYTransformTest(TestCase):
                 np.testing.assert_allclose(data.covariance, original.covariance)
 
     def test_experiment_data_in_different_units(self) -> None:
-        # Rescaling a measurement and its SEM together shifts only the log
-        # mean. Neither the original variance nor the squared mean has to fit.
-        scales = np.array([1e-200, 1.0, 1e200])
-        experiment = get_experiment_with_observations(
-            observations=[[s, 3.0] for s in scales.tolist()],
-            sems=[[s / 2, 0.2] for s in scales.tolist()],
-        )
-        data = extract_experiment_data(
-            experiment=experiment, data_loader_config=DataLoaderConfig()
-        )
-        transform = LogY(config={"metrics": ["m1"]})
-        with np.errstate(all="raise"):
-            result = transform.transform_experiment_data(data).observation_data
-
-        expected_variance = math.log1p(0.25)
-        np.testing.assert_allclose(
-            result["mean", "m1"], np.log(scales) - expected_variance / 2
-        )
-        np.testing.assert_allclose(result["sem", "m1"], math.sqrt(expected_variance))
-        np.testing.assert_array_equal(result["mean", "m2"], 3.0)
-        np.testing.assert_array_equal(result["sem", "m2"], 0.2)
-
-    def test_match_ci_width_in_different_units(self) -> None:
-        # Both endpoints are positive and finite. Squaring the SEM before
-        # computing them would collapse one interval and overflow the other.
-        scales = np.array([1e-200, 1e200])
-        experiment = get_experiment_with_observations(
-            observations=[[s, 1.0] for s in scales.tolist()],
-            sems=[[s / 4, np.nan] for s in scales.tolist()],
-        )
-        data = extract_experiment_data(
-            experiment=experiment, data_loader_config=DataLoaderConfig()
-        )
-        transform = LogY(config={"metrics": ["m1"], "match_ci_width": True})
-        with np.errstate(all="raise"):
-            result = transform.transform_experiment_data(data).observation_data
-
-        # The common scale cancels in the log of the endpoint ratio.
+        # Rescaling both inputs shifts only the log mean, even when squaring
+        # either input would underflow or overflow.
+        scales = [1e-200, 1.0, 1e200]
+        untransformed_sems = [0.2, np.nan, 0.2]
         z = 1.959963984540054
-        width = math.log((1 + z / 4) / (1 - z / 4))
-        np.testing.assert_allclose(result["mean", "m1"], np.log(scales))
-        np.testing.assert_allclose(result["sem", "m1"], width / (2 * z))
-        self.assertTrue(result["sem", "m2"].isna().all())
+        variance = math.log1p(0.25)
+        for match_ci, ratio, mean_shift, expected_sem in (
+            (False, 0.5, -variance / 2, math.sqrt(variance)),
+            (True, 0.25, 0.0, math.log((1 + z / 4) / (1 - z / 4)) / (2 * z)),
+        ):
+            with self.subTest(match_ci_width=match_ci):
+                sems = [[s * ratio, sem] for s, sem in zip(scales, untransformed_sems)]
+                data = extract_experiment_data(
+                    experiment=get_experiment_with_observations(
+                        observations=[[s, 3.0] for s in scales], sems=sems
+                    ),
+                    data_loader_config=DataLoaderConfig(),
+                )
+                transform = LogY(config={"metrics": ["m1"], "match_ci_width": match_ci})
+                with np.errstate(all="raise"):
+                    result = transform.transform_experiment_data(
+                        experiment_data=data
+                    ).observation_data
+                np.testing.assert_allclose(
+                    result["mean", "m1"], np.log(scales) + mean_shift
+                )
+                np.testing.assert_allclose(result["sem", "m1"], expected_sem)
+                np.testing.assert_array_equal(result["mean", "m2"], 3.0)
+                np.testing.assert_array_equal(result["sem", "m2"], untransformed_sems)
 
     def test_experiment_data_mixed_noise(self) -> None:
         # The transformed SEM can be representable even if its square isn't.
@@ -591,19 +577,36 @@ class LogNormTest(TestCase):
                     atol=0,
                 )
 
-    def test_finite_moments_with_extreme_scales(self) -> None:
-        # The squared means, and in the last case the relative variance,
-        # are outside the range of float64.
-        means = np.array([1e200, 1e-200, 1e-200])
-        variances = np.array([1e300, 1e-300, 1e100])
-        expected = np.array([1e-100, 100 * math.log(10), 500 * math.log(10)])
+    def test_moment_round_trip_at_extreme_scales(self) -> None:
+        # Each row gives the original mean and variance, then the log variance.
+        log_10 = math.log(10)
+        means, variances, expected_log_vars = np.array(
+            [
+                (1e200, 1e300, 1e-100),
+                (1e-200, 1e-300, 100 * log_10),
+                (1e-200, 1e100, 500 * log_10),
+                (1e154, 1.0, 1e-308),
+                (1e155, 1.0, 1e-310),
+                (1e-200, 0.0, 0.0),
+                (1e200, 0.0, 0.0),
+                (1e200, np.nan, np.nan),
+                (1.0, 1e-20, 1e-20),
+            ]
+        ).T
         with np.errstate(all="raise"):
-            log_means, log_vars = lognorm_to_norm(means, variances)
-            restored_means, restored_vars = norm_to_lognorm(log_means, log_vars)
-        np.testing.assert_allclose(log_vars, expected, rtol=1e-12, atol=0)
-        np.testing.assert_allclose(log_means, np.log(means) - expected / 2, rtol=1e-12)
-        np.testing.assert_allclose(restored_means, means, rtol=1e-12, atol=0)
-        np.testing.assert_allclose(restored_vars, variances, rtol=1e-12, atol=0)
+            log_means, log_vars = lognorm_to_norm(mu_ln=means, var_ln=variances)
+            restored_means, restored_vars = norm_to_lognorm(
+                mu_n=log_means, var_n=log_vars
+            )
+
+        expected_log_means = np.log(means) - np.nan_to_num(expected_log_vars) / 2
+        for actual, expected in (
+            (log_means, expected_log_means),
+            (log_vars, expected_log_vars),
+            (restored_means, means),
+            (restored_vars, variances),
+        ):
+            np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=0)
 
     def test_prediction_variance_with_extreme_exponents(self) -> None:
         # The first variance is 1 - exp(-800). In the second prediction
@@ -616,26 +619,3 @@ class LogNormTest(TestCase):
         np.testing.assert_allclose(
             variances, [1.0, math.exp(800 - 100 * math.log(10))], rtol=1e-12
         )
-
-    def test_zero_and_unknown_noise_at_extreme_scales(self) -> None:
-        means = np.array([1e-200, 1e200, 1e200, 1.0])
-        variances = np.array([0.0, 0.0, np.nan, 1e-20])
-        with np.errstate(all="raise"):
-            log_means, log_vars = lognorm_to_norm(means, variances)
-            np.testing.assert_allclose(log_means[:3], np.log(means[:3]))
-            np.testing.assert_allclose(log_vars, variances, atol=0)
-            restored_means, restored_vars = norm_to_lognorm(log_means, log_vars)
-        np.testing.assert_allclose(restored_means, means, atol=0)
-        np.testing.assert_allclose(restored_vars, variances, atol=0)
-
-    def test_subnormal_log_variance(self) -> None:
-        # The mean correction can round away while the variance still
-        # carries enough precision to recover the original unit variance.
-        means = np.array([1e154, 1e155])
-        with np.errstate(all="raise"):
-            log_means, log_vars = lognorm_to_norm(means, np.ones_like(means))
-            restored_means, restored_vars = norm_to_lognorm(log_means, log_vars)
-
-        np.testing.assert_allclose(log_vars, [1e-308, 1e-310], atol=0, rtol=1e-12)
-        np.testing.assert_allclose(restored_means, means, rtol=1e-12)
-        np.testing.assert_allclose(restored_vars, np.ones_like(means), rtol=1e-12)
