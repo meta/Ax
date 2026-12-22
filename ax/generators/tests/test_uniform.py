@@ -182,3 +182,24 @@ class UniformGeneratorTest(TestCase):
         self.assertTrue(np.all(generated_points >= np_bounds[:, 0]))
         self.assertTrue(np.all(generated_points <= np_bounds[:, 1]))
         self.assertTrue(np.all(weights == 1.0))
+
+    def test_with_discrete_choices(self) -> None:
+        choices = [0.1, 0.5, 1.0]
+        ssd = SearchSpaceDigest(
+            feature_names=["x0", "x1"],
+            bounds=[(0.0, 1.0), (0.1, 1.0)],
+            ordinal_features=[1],
+            discrete_choices={1: choices},
+        )
+        A = np.array([[1.0, -1.0]])
+        b = np.array([[0.0]])
+        generator = UniformGenerator(seed=self.seed)
+        generated_points, _ = generator.gen(
+            n=10,
+            search_space_digest=ssd,
+            linear_constraints=(A, b),
+            rounding_func=lambda x: x,
+        )
+        self.assertEqual(generated_points.shape, (10, 2))
+        self.assertTrue(np.all(np.isin(generated_points[:, 1], choices)))
+        self.assertTrue(np.all(generated_points[:, 0] <= generated_points[:, 1]))

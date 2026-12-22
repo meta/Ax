@@ -17,13 +17,14 @@ from ax.core.arm import Arm
 from ax.core.experiment import Experiment
 from ax.core.metric import Metric
 from ax.core.observation import ObservationFeatures
-from ax.core.parameter import ParameterType, RangeParameter
+from ax.core.parameter import ChoiceParameter, ParameterType, RangeParameter
 from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.search_space import SearchSpace
 from ax.exceptions.core import SearchSpaceExhausted
 from ax.generators.random.base import RandomGenerator
 from ax.generators.random.in_sample import InSampleUniformGenerator
 from ax.generators.random.sobol import SobolGenerator
+from ax.generators.random.uniform import UniformGenerator
 from ax.generators.types import TConfig
 from ax.utils.common.testutils import TestCase
 from ax.utils.testing.core_stubs import (
@@ -479,3 +480,40 @@ class RandomAdapterTest(TestCase):
         )
         gr = adapter.gen(n=1)
         self.assertEqual(gr.arms[0].parameters, {"x": 3.0})
+
+    def test_choice_parameter_constraints(self) -> None:
+        p1 = RangeParameter("p1", ParameterType.FLOAT, lower=0.0, upper=1.0)
+        p2 = ChoiceParameter(
+            "p2",
+            ParameterType.FLOAT,
+            values=[0.1, 0.5, 1.0],
+            is_ordered=True,
+        )
+        p3 = ChoiceParameter(
+            "p3",
+            ParameterType.INT,
+            values=[2, 4, 8],
+            is_ordered=True,
+            log_scale=False,
+        )
+        ss = SearchSpace(
+            parameters=[p1, p2, p3],
+            parameter_constraints=[
+                ParameterConstraint(inequality="p1 <= p2"),
+                ParameterConstraint(inequality="2 * p2 + p3 <= 6.0"),
+            ],
+        )
+        for generator in (
+            SobolGenerator(seed=0),
+            UniformGenerator(seed=0),
+        ):
+            exp = Experiment(search_space=ss)
+            adapter = RandomAdapter(
+                experiment=exp,
+                generator=generator,
+                transforms=Cont_X_trans,
+            )
+            gr = adapter.gen(n=6)
+            self.assertEqual(len(gr.arms), 6)
+            for arm in gr.arms:
+                self.assertTrue(ss.check_membership(arm.parameters))

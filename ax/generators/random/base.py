@@ -80,6 +80,7 @@ class RandomGenerator(Generator):
         self.fallback_to_sample_polytope = fallback_to_sample_polytope
         self.polytope_sampler_kwargs: dict[str, Any] = polytope_sampler_kwargs or {}
         self._bounds: npt.NDArray = np.empty((0, 2))
+        self._discrete_choices: dict[int, npt.NDArray] = {}
         self.attempted_draws: int = 0
 
     @property
@@ -137,6 +138,10 @@ class RandomGenerator(Generator):
             bounds=search_space_digest.bounds, fixed_features=fixed_features
         )
         self._bounds = np.array(search_space_digest.bounds)  # (d, 2)
+        self._discrete_choices = {
+            i: np.asarray(choices, dtype=float)
+            for i, choices in search_space_digest.discrete_choices.items()
+        }
 
         max_draws = DEFAULT_MAX_RS_DRAWS
         discrete_indices = set(search_space_digest.discrete_choices.keys())
@@ -226,7 +231,11 @@ class RandomGenerator(Generator):
                 ) -> npt.NDArray:
                     # Note: the fixed features are applied as equality constraints
                     # in the polytope sampler, so we don't need to apply them here.
-                    return polytope_sampler.draw(n=n).numpy()
+                    drawn = polytope_sampler.draw(n=n).numpy()
+                    return self._snap_to_discrete_choices(
+                        points=drawn,
+                        tunable_feature_indices=tunable_feature_indices,
+                    )
 
                 # we call rejection_sample here to reuse all the deduplication
                 # logic
@@ -268,6 +277,10 @@ class RandomGenerator(Generator):
     ) -> npt.NDArray:
         """Generate n points, from an unconstrained parameter space, using _gen_samples.
 
+        For discrete features in ``self._discrete_choices``, samples are drawn
+        uniformly over the discrete choice indices ``[0, len(choices))`` and
+        mapped to the corresponding choice values.
+
         Args:
             n: Number of points to generate.
             d: Dimension of parameter space.
@@ -279,18 +292,43 @@ class RandomGenerator(Generator):
             An (n x d) array of generated points.
 
         """
-        tunable_bounds = self._bounds[tunable_feature_indices]
+        tunable_bounds = self._bounds[tunable_feature_indices].astype(float, copy=True)
+        discrete_cols: list[tuple[int, npt.NDArray]] = []
+        for col_idx, feat_idx in enumerate(tunable_feature_indices):
+            if (choices := self._discrete_choices.get(int(feat_idx))) is not None:
+                tunable_bounds[col_idx] = (0.0, float(len(choices)))
+                discrete_cols.append((col_idx, choices))
         tunable_points = self._gen_samples(
             n=n,
             tunable_d=len(tunable_feature_indices),
             bounds=tunable_bounds,
         )
+        for col_idx, choices in discrete_cols:
+            choice_indices = np.clip(
+                np.floor(tunable_points[:, col_idx]).astype(int),
+                0,
+                len(choices) - 1,
+            )
+            tunable_points[:, col_idx] = choices[choice_indices]
         return add_fixed_features(
             tunable_points=tunable_points,
             d=d,
             tunable_feature_indices=tunable_feature_indices,
             fixed_features=fixed_features,
         )
+
+    def _snap_to_discrete_choices(
+        self,
+        points: npt.NDArray,
+        tunable_feature_indices: npt.NDArray,
+    ) -> npt.NDArray:
+        """Snap discrete tunable features to the nearest allowed choice value."""
+        for feat_idx in tunable_feature_indices:
+            if (choices := self._discrete_choices.get(int(feat_idx))) is not None:
+                col = points[:, int(feat_idx)]
+                nearest_idx = np.argmin(np.abs(col[:, None] - choices[None, :]), axis=1)
+                points[:, int(feat_idx)] = choices[nearest_idx]
+        return points
 
     def _gen_samples(self, n: int, tunable_d: int, bounds: npt.NDArray) -> npt.NDArray:
         """Generate n samples within the given bounds.

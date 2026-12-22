@@ -76,13 +76,12 @@ from pyre_extensions import none_throws
 
 logger: Logger = get_logger(__name__)
 
-# This set of transforms uses continuous relaxation to handle discrete parameters.
-# All candidate generation is done in the continuous space, and the generated
-# candidates are rounded to fit the original search space. This is can be
-# suboptimal when there are discrete parameters with a small number of options.
+# This set of transforms uses continuous relaxation for integer RangeParameters
+# and unordered ChoiceParameters, while keeping ordered ChoiceParameters
+# discrete (non-numeric choices are encoded to integer ChoiceParameters).
 Cont_X_trans: list[type[Transform]] = [
     RemoveFixed,
-    OrderedChoiceToIntegerRange,
+    ChoiceToNumericChoice,
     OneHot,
     IntToFloat,
     Log,
