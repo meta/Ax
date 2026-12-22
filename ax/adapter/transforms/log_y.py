@@ -386,7 +386,8 @@ def norm_to_lognorm(
     # expm1 preserves small v. Combining the factors in log space keeps
     # the product finite even when the exponential alone would overflow.
     # For v = 0 the log factor is -inf, giving exactly zero variance.
-    with np.errstate(divide="ignore"):
+    # expm1 can signal underflow for subnormal v even when the final variance is normal.
+    with np.errstate(divide="ignore", under="ignore"):
         log_factor = np.log(-np.expm1(-variance))
     var_ln = np.exp(log_factor + 2 * (mu_n + variance))
     return mu_ln, np.where(missing, np.nan, var_ln)
