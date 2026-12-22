@@ -69,7 +69,6 @@ from ax.exceptions.core import (
     UserInputError,
 )
 from ax.exceptions.storage import JSONDecodeError, SQADecodeError, SQAEncodeError
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.generation_strategy.transition_criterion import (
     MaxGenerationParallelism,
     MaxTrialsAwaitingData,
@@ -2719,7 +2718,9 @@ class SQAStoreTest(TestCase):
 
     def test_update_generation_strategy_steps(self) -> None:
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         save_experiment(experiment=experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
 
@@ -3198,7 +3199,9 @@ class SQAStoreTest(TestCase):
     def test_delete_generation_strategy(self) -> None:
         # GIVEN an experiment with a generation strategy
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         generation_strategy.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
@@ -3206,8 +3209,8 @@ class SQAStoreTest(TestCase):
         # AND GIVEN another experiment with a generation strategy
         experiment2 = get_branin_experiment()
         experiment2.name = "experiment2"
-        generation_strategy2 = choose_generation_strategy_legacy(
-            experiment2.search_space
+        generation_strategy2 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
         )
         generation_strategy2.experiment = experiment2
         save_experiment(experiment2)
@@ -3230,7 +3233,9 @@ class SQAStoreTest(TestCase):
     def test_delete_generation_strategy_max_gs_to_delete(self) -> None:
         # GIVEN an experiment with a generation strategy
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         generation_strategy.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
@@ -3251,7 +3256,9 @@ class SQAStoreTest(TestCase):
 
     def test_load_latest_generation_strategy_when_multiple_exist(self) -> None:
         experiment = get_branin_experiment()
-        gs1 = choose_generation_strategy_legacy(experiment.search_space)
+        gs1 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         gs1.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=gs1)
@@ -3261,7 +3268,9 @@ class SQAStoreTest(TestCase):
         )
 
         # create a second generation strategy for the experiment
-        gs2 = choose_generation_strategy_legacy(experiment.search_space)
+        gs2 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         gs2._name = "second_gs"
         gs2.experiment = experiment
         save_generation_strategy(generation_strategy=gs2)

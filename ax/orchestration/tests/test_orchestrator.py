@@ -21,6 +21,8 @@ from unittest.mock import call, Mock, patch
 import pandas as pd
 from ax.adapter.cross_validation import compute_model_fit_metrics_from_adapter
 from ax.adapter.registry import Generators, MBM_MTGP_trans
+from ax.api.utils.generation_strategy_dispatch import choose_generation_strategy
+from ax.api.utils.structs import GenerationStrategyDispatchStruct
 from ax.core.arm import Arm
 from ax.core.base_trial import BaseTrial, TrialStatus
 from ax.core.batch_trial import BatchTrial
@@ -43,7 +45,6 @@ from ax.core.utils import (
 from ax.early_stopping.strategies import BaseEarlyStoppingStrategy
 from ax.exceptions.core import OptimizationComplete, UnsupportedError, UserInputError
 from ax.exceptions.generation_strategy import AxGenerationException
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.generation_strategy.generation_strategy import (
     GenerationNode,
     GenerationStep,
@@ -154,42 +155,6 @@ class TestAxOrchestrator(TestCase):
         extract_pending_observations,
     )
     ALWAYS_USE_DB = False
-    # After D80128678, choose_generation_strategy_legacy returns node-based GS.
-    EXPECTED_orchestrator_REPR: str = (
-        "Orchestrator(experiment=Experiment(branin_test_experiment), "
-        "generation_strategy=GenerationStrategy("
-        "name='GenerationStep_0_Sobol+GenerationStep_1_BoTorch', "
-        "nodes=[GenerationNode(name='GenerationStep_0_Sobol', "
-        "generator_specs=[GeneratorSpec(generator_enum=Sobol, "
-        "generator_key_override=None)], "
-        "transition_criteria="
-        "[MinTrials(transition_to='GenerationStep_1_BoTorch'), "
-        "MinTrials(transition_to='GenerationStep_1_BoTorch')], "
-        "suggested_experiment_status=ExperimentStatus.INITIALIZATION, "
-        "pausing_criteria="
-        "[MaxTrialsAwaitingData(threshold=5)]), "
-        "GenerationNode(name='GenerationStep_1_BoTorch', "
-        "generator_specs=[GeneratorSpec(generator_enum=BoTorch, "
-        "generator_key_override=None)], "
-        "transition_criteria=None, "
-        "suggested_experiment_status=ExperimentStatus.OPTIMIZATION, "
-        "pausing_criteria="
-        "[MaxGenerationParallelism(threshold=3)])]), "
-        "options=OrchestratorOptions(max_pending_trials=10, "
-        "trial_type=<TrialType.TRIAL: 0>, batch_size=None, "
-        "total_trials=0, tolerated_trial_failure_rate=0.2, "
-        "min_failed_trials_for_failure_rate_check=5, log_filepath=None, "
-        "logging_level=20, ttl_seconds_for_trials=None, init_seconds_between_"
-        "polls=10, min_seconds_before_poll=1.0, seconds_between_polls_backoff_"
-        "factor=1.5, run_trials_in_batches=False, "
-        "debug_log_run_metadata=False, early_stopping_strategy=None, "
-        "global_stopping_strategy=None, suppress_storage_errors_after_"
-        "retries=False, wait_for_running_trials=True, fetch_kwargs={}, "
-        "validate_metrics=True, status_quo_weight=0.0, "
-        "enforce_immutable_search_space_and_opt_config=True, "
-        "mt_experiment_trial_type=None, "
-        "terminate_if_status_quo_infeasible=False))"
-    )
 
     def setUp(self) -> None:
         super().setUp()
@@ -210,8 +175,8 @@ class TestAxOrchestrator(TestCase):
             ),
             name="branin_experiment_no_impl_runner_or_metrics",
         )
-        self.sobol_MBM_GS = choose_generation_strategy_legacy(
-            search_space=get_branin_search_space()
+        self.sobol_MBM_GS = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
         )
         self.two_sobol_steps_GS = GenerationStrategy(  # Contrived GS to ensure
             nodes=[  # that `DataRequiredError` is property handled in orchestrator.
@@ -433,7 +398,8 @@ class TestAxOrchestrator(TestCase):
         self.maxDiff = None
         self.assertEqual(
             f"{orchestrator}",
-            self.EXPECTED_orchestrator_REPR,
+            f"Orchestrator(experiment={self.branin_experiment}, "
+            f"generation_strategy={branin_gs}, options={orchestrator.options})",
         )
 
     def test_validate_early_stopping_strategy(self) -> None:
@@ -2959,8 +2925,8 @@ class TestAxOrchestrator(TestCase):
             {
                 "Generation strategy": MessageOutput(
                     text=(
-                        "This optimization run uses a 'GenerationStep_0_Sobol+"
-                        "GenerationStep_1_BoTorch' generation strategy."
+                        "This optimization run uses a 'Sobol+MBM:fast' "
+                        "generation strategy."
                     ),
                     priority=10,
                 )
@@ -3049,43 +3015,6 @@ class TestAxOrchestrator(TestCase):
 
 
 class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
-    # After D80128678, choose_generation_strategy_legacy returns node-based GS.
-    EXPECTED_orchestrator_REPR: str = (
-        "Orchestrator(experiment=MultiTypeExperiment(branin_test_experiment), "
-        "generation_strategy=GenerationStrategy("
-        "name='GenerationStep_0_Sobol+GenerationStep_1_BoTorch', "
-        "nodes=[GenerationNode(name='GenerationStep_0_Sobol', "
-        "generator_specs=[GeneratorSpec(generator_enum=Sobol, "
-        "generator_key_override=None)], "
-        "transition_criteria="
-        "[MinTrials(transition_to='GenerationStep_1_BoTorch'), "
-        "MinTrials(transition_to='GenerationStep_1_BoTorch')], "
-        "suggested_experiment_status=ExperimentStatus.INITIALIZATION, "
-        "pausing_criteria="
-        "[MaxTrialsAwaitingData(threshold=5)]), "
-        "GenerationNode(name='GenerationStep_1_BoTorch', "
-        "generator_specs=[GeneratorSpec(generator_enum=BoTorch, "
-        "generator_key_override=None)], "
-        "transition_criteria=None, "
-        "suggested_experiment_status=ExperimentStatus.OPTIMIZATION, "
-        "pausing_criteria="
-        "[MaxGenerationParallelism(threshold=3)])]), "
-        "options=OrchestratorOptions(max_pending_trials=10, "
-        "trial_type=<TrialType.TRIAL: 0>, batch_size=None, "
-        "total_trials=0, tolerated_trial_failure_rate=0.2, "
-        "min_failed_trials_for_failure_rate_check=5, log_filepath=None, "
-        "logging_level=20, ttl_seconds_for_trials=None, init_seconds_between_"
-        "polls=10, min_seconds_before_poll=1.0, seconds_between_polls_backoff_"
-        "factor=1.5, run_trials_in_batches=False, "
-        "debug_log_run_metadata=False, early_stopping_strategy=None, "
-        "global_stopping_strategy=None, suppress_storage_errors_after_"
-        "retries=False, wait_for_running_trials=True, fetch_kwargs={}, "
-        "validate_metrics=True, status_quo_weight=0.0, "
-        "enforce_immutable_search_space_and_opt_config=True, "
-        "mt_experiment_trial_type='type1', "
-        "terminate_if_status_quo_infeasible=False))"
-    )
-
     def setUp(self) -> None:
         TestCase.setUp(self)
         self.branin_experiment = get_multi_type_experiment()
@@ -3122,8 +3051,8 @@ class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
             default_runner=None,
             name="branin_experiment_no_impl_runner_or_metrics",
         )
-        self.sobol_MBM_GS = choose_generation_strategy_legacy(
-            search_space=get_branin_search_space()
+        self.sobol_MBM_GS = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
         )
         self.two_sobol_steps_GS = GenerationStrategy(  # Contrived GS to ensure
             nodes=[  # that `DataRequiredError` is property handled in orchestrator.
