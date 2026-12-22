@@ -6,6 +6,7 @@
 # pyre-strict
 
 import json
+import os
 from collections.abc import Iterable, Sequence
 from logging import Logger
 from typing import Any, cast, Literal, Self
@@ -1051,13 +1052,47 @@ class Client(WithDBSettingsBase):
 
     # -------------------- Section 4: Save/Load -------------------------------------
     # Note: SQL storage handled automatically during regular usage
-    def save_to_json_file(self, filepath: str = "ax_client_snapshot.json") -> None:
+    def save_to_json_string(self) -> str:
+        """
+        Serialize a JSON snapshot of this ``Client``'s settings and state to a
+        JSON string.
+
+        Returns:
+            A JSON string representing this ``Client``.
+        """
+        return json.dumps(self._to_json_snapshot(), allow_nan=False)
+
+    @classmethod
+    def load_from_json_string(
+        cls,
+        json_str: str,
+        storage_config: StorageConfig | None = None,
+    ) -> Self:
+        """
+        Restore a ``Client`` and its state from a JSON-serialized snapshot string.
+
+        Args:
+            json_str: JSON string produced by ``save_to_json_string`` or
+                ``save_to_json_file``.
+            storage_config: Optional storage configuration for database persistence
+                and custom JSON decoder registries.
+
+        Returns:
+            The restored ``Client``.
+        """
+        return cls._from_json_snapshot(
+            snapshot=json.loads(json_str), storage_config=storage_config
+        )
+
+    def save_to_json_file(
+        self, filepath: str | os.PathLike[str] = "ax_client_snapshot.json"
+    ) -> None:
         """
         Save a JSON-serialized snapshot of this ``Client``'s settings and state
         to a .json file by the given path.
         """
-        with open(filepath, "w+") as file:
-            file.write(json.dumps(self._to_json_snapshot(), allow_nan=False))
+        with open(filepath, "w+", encoding="utf-8") as file:
+            file.write(self.save_to_json_string())
             logger.debug(
                 f"Saved JSON-serialized state of optimization to `{filepath}`."
             )
@@ -1065,7 +1100,7 @@ class Client(WithDBSettingsBase):
     @classmethod
     def load_from_json_file(
         cls,
-        filepath: str = "ax_client_snapshot.json",
+        filepath: str | os.PathLike[str] = "ax_client_snapshot.json",
         storage_config: StorageConfig | None = None,
     ) -> Self:
         """
@@ -1075,9 +1110,9 @@ class Client(WithDBSettingsBase):
         Returns:
             The restored ``Client``.
         """
-        with open(filepath) as file:
-            return cls._from_json_snapshot(
-                snapshot=json.loads(file.read()), storage_config=storage_config
+        with open(filepath, encoding="utf-8") as file:
+            return cls.load_from_json_string(
+                json_str=file.read(), storage_config=storage_config
             )
 
     @classmethod
@@ -1321,6 +1356,14 @@ class Client(WithDBSettingsBase):
             )
             if self._maybe_generation_strategy is not None
             else None,
+            "early_stopping_strategy": object_to_json(
+                self._early_stopping_strategy,
+                encoder_registry=encoder_registry,
+                class_encoder_registry=class_encoder_registry,
+            )
+            if self._maybe_early_stopping_strategy is not None
+            else None,
+            "random_seed": self._random_seed,
         }
 
     @classmethod
@@ -1362,9 +1405,30 @@ class Client(WithDBSettingsBase):
             else None
         )
 
-        client = cls(storage_config=storage_config)
+        early_stopping_strategy = (
+            assert_is_instance(
+                object_from_json(
+                    object_json=snapshot["early_stopping_strategy"],
+                    decoder_registry=decoder_registry,
+                    class_decoder_registry=class_decoder_registry,
+                ),
+                BaseEarlyStoppingStrategy,
+            )
+            if snapshot.get("early_stopping_strategy") is not None
+            else None
+        )
+
+        random_seed = snapshot.get("random_seed")
+        if random_seed is not None:
+            random_seed = assert_is_instance(random_seed, int)
+
+        client = cls(storage_config=storage_config, random_seed=random_seed)
         client.set_experiment(experiment=experiment)
         if generation_strategy is not None:
             client.set_generation_strategy(generation_strategy=generation_strategy)
+        if early_stopping_strategy is not None:
+            client.set_early_stopping_strategy(
+                early_stopping_strategy=early_stopping_strategy
+            )
 
         return client

@@ -1630,6 +1630,54 @@ class TestClient(TestCase):
         self.assertEqual(properties["inf_property"], float("inf"))
         self.assertEqual(properties["negative_inf_property"], float("-inf"))
 
+    def test_json_string_and_pathlike_preserve_seed_and_early_stopping(self) -> None:
+        client = Client(random_seed=42)
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x1", parameter_type="float", bounds=(-1, 1))
+            ],
+            name="seed_and_ess_test",
+        )
+        client.configure_optimization(objective="foo")
+        ess = PercentileEarlyStoppingStrategy(
+            metric_signatures=["foo"],
+            percentile_threshold=50.0,
+            min_progression=2.0,
+        )
+        client.set_early_stopping_strategy(early_stopping_strategy=ess)
+
+        json_str = client.save_to_json_string()
+        restored = Client.load_from_json_string(json_str=json_str)
+
+        self.assertEqual(restored._random_seed, 42)
+        self.assertEqual(restored._experiment, client._experiment)
+        self.assertEqual(restored._maybe_early_stopping_strategy, ess)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            filepath = Path(tmpdir) / "client_state.json"
+            client.save_to_json_file(filepath=filepath)
+            from_path = Client.load_from_json_file(filepath=filepath)
+
+        self.assertEqual(from_path._random_seed, 42)
+        self.assertEqual(from_path._maybe_early_stopping_strategy, ess)
+
+    def test_from_json_snapshot_backward_compatible_without_seed_or_ess(self) -> None:
+        client = Client(random_seed=7)
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x1", parameter_type="float", bounds=(0, 1))
+            ],
+            name="legacy_snapshot_test",
+        )
+        legacy_snapshot = client._to_json_snapshot()
+        legacy_snapshot.pop("random_seed", None)
+        legacy_snapshot.pop("early_stopping_strategy", None)
+
+        restored = Client._from_json_snapshot(snapshot=legacy_snapshot)
+        self.assertIsNone(restored._random_seed)
+        self.assertIsNone(restored._maybe_early_stopping_strategy)
+        self.assertEqual(restored._experiment, client._experiment)
+
     def test_sql_storage(self) -> None:
         init_test_engine_and_session_factory(force_init=True)
         client = Client(storage_config=StorageConfig())
