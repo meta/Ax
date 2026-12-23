@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from ax.benchmark.benchmark_method import BenchmarkMethod
 from ax.benchmark.methods.sobol import get_sobol_generation_strategy
