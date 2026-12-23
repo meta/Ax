@@ -108,7 +108,7 @@ def get_cifar10_surrogate_arguments() -> tuple[
 
     Examples:
     >>> lst_active_param_names, flag_param_names, lst_flag_config, lst_xgb_models = (
-    ...     get_fashion_mnist_surrogate_arguments()
+    ...     get_cifar10_surrogate_arguments()
     ... )
     >>> surrogate = HierarchicalSearchSpaceSurrogate(
     ...     outcome_names=["test accuracy"],
