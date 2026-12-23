@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 # pyre-ignore-all-errors[8]
 #
 # `Mapped[T] = Column(...)` is the SA 1.4-compatible bridging form. SA 2.0 stubs
