@@ -463,6 +463,43 @@ class TestImprovementGlobalStoppingStrategy(TestCase):
         self.assertFalse(constraint_satisfaction(exp.trials[2]))
         self.assertFalse(constraint_satisfaction(exp.trials[3]))
 
+    def test_relative_constraints(self) -> None:
+        # m2 must be at least 90% of the status quo value, 100.
+        metric_values = [
+            (0.0, 100.0, 0.0),  # status quo
+            (0.9, 5.0, 0.0),  # infeasible
+            (0.1, 95.0, 0.0),  # feasible, best_objective_so_far = 0.1
+            (0.2, 95.0, 0.0),  # feasible, best_objective_so_far = 0.2
+            (0.3, 95.0, 0.0),  # feasible, best_objective_so_far = 0.3
+        ]
+        exp = self._create_single_objective_experiment(metric_values=metric_values)
+        none_throws(exp.optimization_config).outcome_constraints = [
+            OutcomeConstraint(
+                expression="m2 >= 0.9 * baseline",
+                metric_name_to_signature={"m2": "m2"},
+            )
+        ]
+        gss = ImprovementGlobalStoppingStrategy(
+            min_trials=2, window_size=3, improvement_bar=0.1
+        )
+
+        with self.subTest("No status quo"):
+            stop, message = gss.should_stop_optimization(experiment=exp)
+            self.assertFalse(stop)
+            self.assertIn("Cannot evaluate the relative outcome constraints", message)
+
+        exp.status_quo = assert_is_instance(exp.trials[0], Trial).arm
+        with self.subTest("Constraint satisfaction"):
+            self.assertEqual(
+                [constraint_satisfaction(trial) for trial in exp.trials.values()],
+                [True, False, True, True, True],
+            )
+
+        with self.subTest("Infeasible trial is not the best"):
+            stop, message = gss.should_stop_optimization(experiment=exp)
+            self.assertFalse(stop)
+            self.assertEqual(message, "")
+
     def test_global_stopping_savings(self) -> None:
         exp = get_experiment_with_data()
         gss = ImprovementGlobalStoppingStrategy(min_trials=1)

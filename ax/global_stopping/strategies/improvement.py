@@ -19,9 +19,10 @@ from ax.core.optimization_config import (
 from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.trial import Trial
 from ax.core.types import ComparisonOp
-from ax.exceptions.core import AxError, UnsupportedError
+from ax.exceptions.core import AxError, DataRequiredError, UnsupportedError
 from ax.global_stopping.strategies.base import BaseGlobalStoppingStrategy
 from ax.service.utils.best_point import (
+    derelativize_opt_config,
     get_tensor_converter_adapter,
     infer_reference_point_from_experiment,
 )
@@ -308,18 +309,29 @@ class ImprovementGlobalStoppingStrategy(BaseGlobalStoppingStrategy):
             A Tuple with a boolean determining whether the optimization should stop,
             and a str declaring the reason for stopping.
         """
+        optimization_config = assert_is_instance(
+            experiment.optimization_config, OptimizationConfig
+        )
+        if any(oc.relative for oc in optimization_config.outcome_constraints):
+            try:
+                optimization_config = derelativize_opt_config(
+                    optimization_config=optimization_config, experiment=experiment
+                )
+            except DataRequiredError as e:
+                message = f"Cannot evaluate the relative outcome constraints: {e}"
+                return False, message
+
         objectives = []
         is_feasible = []
         for trial in experiment.trials_by_status[TrialStatus.COMPLETED]:
             if trial.index <= trial_to_check:
                 tr = assert_is_instance(trial, Trial)
                 objectives.append(tr.objective_mean)
-                is_feasible.append(constraint_satisfaction(tr))
+                is_feasible.append(
+                    constraint_satisfaction(tr, optimization_config=optimization_config)
+                )
 
-        minimize = assert_is_instance(
-            experiment.optimization_config, OptimizationConfig
-        ).objective.minimize
-        if minimize:
+        if optimization_config.objective.minimize:
             selector, mask_val = np.minimum, np.inf
         else:
             selector, mask_val = np.maximum, -np.inf
@@ -355,7 +367,9 @@ class ImprovementGlobalStoppingStrategy(BaseGlobalStoppingStrategy):
         return stop, message
 
 
-def constraint_satisfaction(trial: BaseTrial) -> bool:
+def constraint_satisfaction(
+    trial: BaseTrial, optimization_config: OptimizationConfig | None = None
+) -> bool:
     """
     This function checks whether the outcome constraints of the
     optimization config of an experiment are satisfied in the
@@ -363,13 +377,22 @@ def constraint_satisfaction(trial: BaseTrial) -> bool:
 
     Args:
         trial: A single-arm Trial at which we want to check the constraint.
+        optimization_config: Optimization config to use in place of the one stored
+            on the experiment. Relative constraints are evaluated against the
+            observed status quo. To check many trials, pass a derelativized config
+            to avoid repeating this for each trial.
 
     Returns:
         A boolean which is True iff all outcome constraints are satisfied.
     """
-    outcome_constraints = none_throws(
+    optimization_config = optimization_config or none_throws(
         trial.experiment.optimization_config
-    ).outcome_constraints
+    )
+    if any(oc.relative for oc in optimization_config.outcome_constraints):
+        optimization_config = derelativize_opt_config(
+            optimization_config=optimization_config, experiment=trial.experiment
+        )
+    outcome_constraints = optimization_config.outcome_constraints
     if len(outcome_constraints) == 0:
         return True
 
