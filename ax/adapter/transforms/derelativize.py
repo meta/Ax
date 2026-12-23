@@ -228,7 +228,8 @@ def derelativize_bound(
     sq_val: float,
 ) -> float:
     """Derelativize a bound. Note that a positive `bound` makes the derelativized bound
-    larger than `sq_val`, i.e. `bound < sq_val`, regardless of the sign of `sq_val`.
+    larger than `sq_val`, i.e. `derelativized_bound > sq_val`, regardless of the sign
+    of `sq_val`.
 
     Args:
         bound: The bound to derelativize in percentage terms, so a bound of 1
