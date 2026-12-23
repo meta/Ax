@@ -337,9 +337,10 @@ class ImprovementGlobalStoppingStrategy(BaseGlobalStoppingStrategy):
         q3, q1 = np.percentile(feasible_objectives, [75, 25])
         iqr = q3 - q1
 
-        relative_improvement = np.abs(
-            (running_optimum[-1] - running_optimum[-self.window_size]) / iqr
-        )
+        improvement = np.abs(running_optimum[-1] - running_optimum[-self.window_size])
+        # The IQR can be 0 when many objectives are equal. Avoid 0 / 0 = NaN, which
+        # would never be less than `improvement_bar`.
+        relative_improvement = 0.0 if improvement == 0 else improvement / iqr
         stop = relative_improvement < self.improvement_bar
 
         if stop:
