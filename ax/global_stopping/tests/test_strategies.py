@@ -365,6 +365,31 @@ class TestImprovementGlobalStoppingStrategy(TestCase):
             "attained so far (IQR=0.100).",
         )
 
+    def test_single_objective_zero_iqr(self) -> None:
+        gss = ImprovementGlobalStoppingStrategy(
+            min_trials=2, window_size=3, improvement_bar=0.1
+        )
+        with self.subTest("No improvement"):
+            exp = self._create_single_objective_experiment(
+                metric_values=[(0.5, 0.6, 0.1)] * 5
+            )
+            stop, message = gss.should_stop_optimization(experiment=exp)
+            self.assertTrue(stop)
+            self.assertEqual(
+                message,
+                "The improvement in best objective in the past 3 trials (=0.000) is "
+                "less than 0.1 times the interquartile range (IQR) of objectives "
+                "attained so far (IQR=0.000).",
+            )
+
+        with self.subTest("Improvement in the window"):
+            exp = self._create_single_objective_experiment(
+                metric_values=[(0.5, 0.6, 0.1)] * 5 + [(0.9, 0.6, 0.1)]
+            )
+            stop, message = gss.should_stop_optimization(experiment=exp)
+            self.assertFalse(stop)
+            self.assertEqual(message, "")
+
     def test_scalarized_objective_raises(self) -> None:
         """Scalarized objectives should raise UnsupportedError."""
         metric_values = [
