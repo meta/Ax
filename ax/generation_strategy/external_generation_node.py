@@ -39,14 +39,15 @@ class ExternalGenerationNode(GenerationNode, ABC):
     e.g., with a Sobol node for initialization.
 
     Example:
-    >>> class MyExternalGenerationNode(ExternalGenerationNode):
-    >>>     ...
-    >>> generation_strategy = GenerationStrategy(
-    >>>     nodes = [MyExternalGenerationNode(...)]
-    >>> )
-    >>> ax_client = AxClient(generation_strategy=generation_strategy)
-    >>> ax_client.create_experiment(...)
-    >>> ax_client.get_next_trial()  # Generates trials using the new generation node.
+        >>> class MyExternalGenerationNode(ExternalGenerationNode):
+        ...     ...
+        >>> generation_strategy = GenerationStrategy(
+        ...     nodes=[MyExternalGenerationNode(name="my_node")]
+        ... )
+        >>> client = Client()
+        >>> client.configure_experiment(parameters=[...])
+        >>> client.set_generation_strategy(generation_strategy)
+        >>> client.get_next_trials(max_trials=1)  # Uses the new generation node.
     """
 
     def __init__(

@@ -66,18 +66,19 @@ class TorchOptConfig:
             models may support additional arguments that are not passed to the
             optimizer. While constructing a generation strategy, these options
             can be passed in as follows:
+
             >>> generator_gen_kwargs = {
-            >>>     "model_gen_options": {
-            >>>         "optimizer_kwargs": {
-            >>>             "num_restarts": 20,
-            >>>             "sequential": False,
-            >>>             "options": {
-            >>>                 "batch_limit: 5,
-            >>>                 "maxiter": 200,
-            >>>             },
-            >>>         },
-            >>>     },
-            >>> }
+            ...     "model_gen_options": {
+            ...         "optimizer_kwargs": {
+            ...             "num_restarts": 20,
+            ...             "sequential": False,
+            ...             "options": {
+            ...                 "batch_limit": 5,
+            ...                 "maxiter": 200,
+            ...             },
+            ...         },
+            ...     },
+            ... }
         rounding_func: A function that rounds an optimization result
             appropriately (i.e., according to `round-trip` transformations).
         opt_config_metrics: A dictionary of metrics that are included in
