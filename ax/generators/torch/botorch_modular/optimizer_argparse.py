@@ -48,13 +48,13 @@ def optimizer_argparse(
             `botorch/optim/optimize.py` for supported options.
             Example:
                 >>> optimizer_options = {
-                >>>     "num_restarts": 20,
-                >>>     "options": {
-                >>>         "maxiter": 200,
-                >>>         "batch_limit": 5,
-                >>>     },
-                >>>     "retry_on_optimization_warning": False,
-                >>> }
+                ...     "num_restarts": 20,
+                ...     "options": {
+                ...         "maxiter": 200,
+                ...         "batch_limit": 5,
+                ...     },
+                ...     "retry_on_optimization_warning": False,
+                ... }
     """
     supported_optimizers = [
         "optimize_acqf",
