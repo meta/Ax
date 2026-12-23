@@ -184,6 +184,8 @@ from ax.utils.testing.modeling_stubs import (
 )
 from plotly import graph_objects as go, io as pio
 from pyre_extensions import assert_is_instance, none_throws
+from sqlalchemy.dialects import mysql, postgresql, sqlite
+from sqlalchemy.schema import CreateTable
 
 logger: Logger = get_logger(__name__)
 
@@ -3091,6 +3093,18 @@ class SQAStoreTest(TestCase):
         engine.dialect.default_schema_name = "ax"
         with self.assertRaises(ValueError):
             create_all_tables(engine)
+
+    def test_analysis_card_ttl_ddl_has_no_server_default(self) -> None:
+        self.assertIsNone(SQAAnalysisCard.__table__.c.ttl_timestamp.server_default)
+        for dialect_mod in (sqlite, postgresql, mysql):
+            with self.subTest(dialect=dialect_mod.__name__):
+                ddl = str(
+                    CreateTable(SQAAnalysisCard.__table__).compile(
+                        dialect=dialect_mod.dialect()
+                    )
+                )
+                self.assertIn("ttl_timestamp BIGINT NOT NULL", ddl)
+                self.assertNotIn("DEFAULT", ddl)
 
     def test_analysis_card(self) -> None:
         test_df = pd.DataFrame(
