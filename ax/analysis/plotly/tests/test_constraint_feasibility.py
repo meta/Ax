@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from ax.analysis.plotly.constraint_feasibility import ConstraintFeasibilityPlot
 from ax.analysis.plotly.plotly_analysis import PlotlyAnalysisCard
@@ -218,6 +217,7 @@ class TestConstraintFeasibilityPlot(TestCase):
                             generation_strategy=generation_strategy,
                         )
 
+    @mock_botorch_optimize
     def test_online(self) -> None:
         for experiment in get_online_experiments():
             # Skip if no outcome constraints

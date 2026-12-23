@@ -3,8 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
-
 
 import copy
 import math
@@ -131,6 +129,7 @@ class SensitivityAnalysisTest(TestCase):
         input_mc_samples.requires_grad = True
         posterior = self.model.posterior(input_mc_samples)
         torch.sum(posterior.mean).backward()
+        # pyrefly: ignore [missing-attribute]
         grad_unbatched_raw = input_mc_samples.grad.clone()
         # Aggregate the same way as gradient_measure(): mean per dimension
         grad_unbatched = torch.tensor(
@@ -155,6 +154,7 @@ class SensitivityAnalysisTest(TestCase):
         posterior_saas = self.saas_model.posterior(input_mc_samples_saas)
         torch.sum(posterior_saas.mean).backward()
         grad_unbatched_saas = torch.tensor(
+            # pyrefly: ignore [unsupported-operation]
             [torch.mean(input_mc_samples_saas.grad[:, i]) for i in range(2)]
         )
 
@@ -595,6 +595,32 @@ class SensitivityAnalysisTest(TestCase):
 
         self.assertTrue(torch.all(fo_indices == 0.0))
         self.assertTrue(torch.all(so_indices > 0.0))
+
+    def test_Sobol_second_order_bootstrap_uses_matching_first_order(self) -> None:
+        # Each bootstrap sample's second order indices must subtract the first
+        # order indices of that same bootstrap sample. Row 0 of the first order
+        # array is the full-grid estimate, so the bootstrap rows start at row 1.
+        torch.manual_seed(0)
+        bounds = torch.tensor([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+        sensitivity = SobolSensitivity(
+            bounds,
+            input_function=lambda x: x[:, 0] * x[:, 1] + x[:, 2],
+            second_order=True,
+            num_mc_samples=64,
+            num_bootstrap_samples=5,
+            bootstrap_array=True,
+        )
+        sensitivity.evalute_function()
+        fo_indices = sensitivity.first_order_indices()
+        self.assertEqual(fo_indices.shape, torch.Size([5, 3]))
+
+        so_indices = sensitivity.second_order_indices()
+        expected = sensitivity.second_order_indices(
+            first_order_idcs=fo_indices[0],
+            first_order_idcs_btsp=fo_indices[1:],
+        )
+        self.assertEqual(so_indices.shape, torch.Size([5, 3]))
+        self.assertTrue(torch.allclose(so_indices, expected))
 
     def test_DerivativeGp(self) -> None:
         test_x = torch.rand(2, 2)

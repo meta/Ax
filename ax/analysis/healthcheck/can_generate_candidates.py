@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from datetime import datetime
 from typing import final
@@ -22,6 +21,7 @@ from pyre_extensions import none_throws, override
 
 
 @final
+# pyrefly: ignore [bad-class-definition]
 class CanGenerateCandidatesAnalysis(Analysis):
     REASON_PREFIX: str = "This experiment cannot generate candidates.\nREASON: "
     LAST_RUN_TEMPLATE: str = "\n\nLAST TRIAL RUN: {days} day(s) ago"

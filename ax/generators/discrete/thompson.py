@@ -183,6 +183,7 @@ class ThompsonSampler(DiscreteGenerator):
                         f"(X: {X[j]} - note that this is post-transform application)."
                     )
                 f[j, i], cov[j, i, i] = X_to_Y_and_Yvar[
+                    # pyrefly: ignore [bad-index]
                     assert_is_instance(x, TParamValue)
                 ]
         return f, cov
@@ -218,7 +219,12 @@ class ThompsonSampler(DiscreteGenerator):
         # sort each sample, take top k, and count
         sorted_idxs = np.argsort(samples, axis=0)  # shape (num_arms, samples)
         topk_idxs = sorted_idxs[-self.topk :, :]  # shape (topk, samples)
-        winner_arms, counts = np.unique(topk_idxs.flatten(), return_counts=True)
+        # Infeasible arms have objective value -inf in a sample. When fewer than
+        # topk arms are feasible in a sample, they must not be counted as winners.
+        topk_values = np.take_along_axis(samples, topk_idxs, axis=0)
+        winner_arms, counts = np.unique(
+            topk_idxs[np.isfinite(topk_values)], return_counts=True
+        )
         winner_counts[winner_arms] = counts
 
         weights = winner_counts / winner_counts.sum()
@@ -328,6 +334,7 @@ class ThompsonSampler(DiscreteGenerator):
         hashableX = [self._hash_TParamValueList(x) for x in X]
         for Y, Yvar in zip(Ys, Yvars):
             X_to_Ys_and_Yvars.append(dict(zip(hashableX, zip(Y, Yvar))))
+        # pyrefly: ignore [bad-return]
         return X_to_Ys_and_Yvars
 
     def _hash_TParamValueList(self, x: Iterable[TParamValue]) -> str:

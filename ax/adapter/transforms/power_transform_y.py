@@ -169,7 +169,7 @@ class PowerTransformY(Transform):
 
         new_outcome_constraints = []
         for c in optimization_config.outcome_constraints:
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 intersection = set(c_sigs) & set(self.metric_signatures)
                 if intersection:
@@ -210,7 +210,7 @@ class PowerTransformY(Transform):
         if isinstance(optimization_config, MultiObjectiveOptimizationConfig):
             new_thresholds = []
             for c in optimization_config.objective_thresholds:
-                if len(c.metric_names) > 1:
+                if c.is_scalarized:
                     c_sigs = c.metric_signatures
                     intersection = set(c_sigs) & set(self.metric_signatures)
                     if intersection:
@@ -263,7 +263,7 @@ class PowerTransformY(Transform):
     ) -> list[OutcomeConstraint]:
         result = []
         for c in outcome_constraints:
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 raise ValueError("ScalarizedOutcomeConstraint not supported here")
             else:
                 c_sig = c.metric_signatures[0]
@@ -348,7 +348,6 @@ def _compute_inverse_bounds(
     inv_bounds = defaultdict()
     for k, pt in power_transforms.items():
         bounds = [-np.inf, np.inf]
-        # pyre-ignore[16]: sklearn's PowerTransformer lacks type stubs for
         # _scaler (internal attr) and lambdas_ (set during fit).
         mu, sigma = pt._scaler.mean_.item(), pt._scaler.scale_.item()
         lambda_ = pt.lambdas_.item()  # pyre-ignore[16]
@@ -357,4 +356,5 @@ def _compute_inverse_bounds(
         elif lambda_ > 2.0 + tol:
             bounds[0] = (1.0 / (2.0 - lambda_) - mu) / sigma
         inv_bounds[k] = tuple(assert_is_instance_list(bounds, float))
+    # pyrefly: ignore [bad-return]
     return inv_bounds

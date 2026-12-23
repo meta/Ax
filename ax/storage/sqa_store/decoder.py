@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import re
 import warnings
@@ -44,11 +43,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import (
-    ObjectiveThreshold,
-    OutcomeConstraint,
-    ScalarizedOutcomeConstraint,
-)
+from ax.core.outcome_constraint import ObjectiveThreshold, OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -61,7 +56,7 @@ from ax.core.runner import Runner
 from ax.core.search_space import SearchSpace
 from ax.core.trial import Trial
 from ax.core.trial_status import TrialStatus
-from ax.core.types import TModelPredict, TModelPredictArm
+from ax.core.types import ComparisonOp, TModelPredict, TModelPredictArm
 from ax.exceptions.storage import JSONDecodeError, SQADecodeError
 from ax.generation_strategy.generation_strategy import GenerationStrategy
 from ax.storage.json_store.decoder import _DEPRECATED_GENERATOR_KWARGS, object_from_json
@@ -93,6 +88,7 @@ from ax.storage.utils import (
 )
 from ax.utils.common.constants import Keys
 from ax.utils.common.logger import get_logger
+from ax.utils.common.sympy import build_constraint_expression_str
 from pandas import read_json
 from pyre_extensions import assert_is_instance, none_throws
 from sqlalchemy.orm.exc import DetachedInstanceError
@@ -200,6 +196,7 @@ class Decoder:
                     reduced_state=reduced_state,
                 )
                 auxiliary_experiments_by_purpose[purpose].append(aux_experiment)
+        # pyrefly: ignore [bad-return]
         return auxiliary_experiments_by_purpose
 
     # TODO[@mpolson64]: Stop storing target arm in experiment properties
@@ -227,7 +224,6 @@ class Decoder:
         # so need to convert it to regular dict.
         properties = dict(experiment_sqa.properties or {})
         if Keys.LLM_MESSAGES in properties:
-            # pyre-ignore[6]: SA 2.0 properties values are ColumnElement; runtime list.
             properties[Keys.LLM_MESSAGES] = [
                 LLMMessage(**m) for m in properties[Keys.LLM_MESSAGES]
             ]
@@ -296,7 +292,6 @@ class Decoder:
         """First step of conversion within experiment_from_sqa."""
         properties = dict(experiment_sqa.properties or {})
         if Keys.LLM_MESSAGES in properties:
-            # pyre-ignore[6]: SA 2.0 properties values are ColumnElement; runtime list.
             properties[Keys.LLM_MESSAGES] = [
                 LLMMessage(**m) for m in properties[Keys.LLM_MESSAGES]
             ]
@@ -327,13 +322,11 @@ class Decoder:
         )
 
         default_trial_type = none_throws(experiment_sqa.default_trial_type)
-        # pyre-ignore[9]: SA 2.0 Column[Optional[str]] keys; runtime str.
         trial_type_to_runner: dict[str, Runner | None] = {
             none_throws(sqa_runner.trial_type): self.runner_from_sqa(sqa_runner)
             for sqa_runner in experiment_sqa.runners
         }
         if len(trial_type_to_runner) == 0:
-            # pyre-ignore[9]: SA 2.0 Column[Optional[str]] keys; runtime str.
             trial_type_to_runner = {default_trial_type: None}
             trial_types_with_metrics = {
                 metric.trial_type
@@ -343,7 +336,6 @@ class Decoder:
             # trial_type_to_runner is instantiated to map all trial types to None,
             # so the trial types are associated with the experiment. This is
             # important for adding metrics.
-            # pyre-ignore[6]: SA 2.0 Column[T] keys vs str keys.
             trial_type_to_runner.update(dict.fromkeys(trial_types_with_metrics))
 
         experiment = MultiTypeExperiment(
@@ -419,6 +411,7 @@ class Decoder:
             data_by_trial[trial_index][timestamp] = self.data_from_sqa(
                 data_sqa=data_sqa
             )
+        # pyrefly: ignore [bad-argument-type]
         experiment.data = data_by_trial_to_data(data_by_trial=data_by_trial)
 
         trial_type_to_runner = {
@@ -767,6 +760,7 @@ class Decoder:
                     objective, Union[MultiObjective, ScalarizedObjective]
                 ),
                 outcome_constraints=outcome_constraints,
+                # pyrefly: ignore [bad-argument-type]
                 objective_thresholds=objective_thresholds,
                 pruning_target_parameterization=pruning_target_parameterization,
             )
@@ -870,6 +864,7 @@ class Decoder:
 
         generator_run = GeneratorRun(
             arms=arms,
+            # pyrefly: ignore [bad-argument-type]
             weights=weights,
             optimization_config=opt_config,
             search_space=search_space,
@@ -1047,7 +1042,6 @@ class Decoder:
             decoder_registry=self.config.json_decoder_registry,
             class_decoder_registry=self.config.json_class_decoder_registry,
         )
-        # pyre-fixme[45]: `runner_class` is always a concrete subclass at runtime,
         #  but pyre sees `Runner` (abstract) from the reverse_runner_registry type.
         runner = runner_class(**args)
         runner.db_id = runner_sqa.id
@@ -1143,6 +1137,7 @@ class Decoder:
         # Override df from deserialize_init_args with `data_json`.
         # NOTE: Need dtype=False, otherwise infers arm_names like
         # "4_1" should be int 41.
+        # pyrefly: ignore [no-matching-overload]
         df = pd.read_json(StringIO(data_sqa.data_json), dtype=False)
         # Ensure trial_index is int (dtype=False can leave it as string)
         if "trial_index" in df.columns:
@@ -1409,7 +1404,7 @@ class Decoder:
 
     def _scalarized_outcome_constraint_from_sqa(
         self, metric: Metric, metric_sqa: SQAMetric
-    ) -> ScalarizedOutcomeConstraint:
+    ) -> OutcomeConstraint:
         if (
             metric_sqa.bound is None
             or metric_sqa.op is None
@@ -1427,25 +1422,28 @@ class Decoder:
             metric_type_name="Scalarized OutcomeConstraint",
         )
 
-        # Extracting metric and weight for each child
-        metrics, weights = zip(
-            *[
-                (
-                    self._metric_from_sqa_util(child),
-                    child.scalarized_outcome_constraint_weight,
-                )
-                for child in metrics_sqa_children
-            ]
+        expression = (metric_sqa.properties or {}).get("expression")
+        if not isinstance(expression, str):
+            expression = build_constraint_expression_str(
+                metric_weights=[
+                    (
+                        child.name,
+                        float(none_throws(child.scalarized_outcome_constraint_weight)),
+                    )
+                    for child in metrics_sqa_children
+                ],
+                op=">=" if metric_sqa.op == ComparisonOp.GEQ else "<=",
+                bound=float(metric_sqa.bound),
+                relative=metric_sqa.relative,
+            )
+        constraint = OutcomeConstraint(
+            expression=expression,
+            metric_name_to_signature={
+                child.name: child.signature for child in metrics_sqa_children
+            },
         )
-        scalarized_outcome_constraint = ScalarizedOutcomeConstraint(
-            metrics=list(metrics),
-            weights=list(weights),
-            bound=float(none_throws(metric_sqa.bound)),
-            op=none_throws(metric_sqa.op),
-            relative=none_throws(metric_sqa.relative),
-        )
-        scalarized_outcome_constraint.db_id = metric_sqa.id
-        return scalarized_outcome_constraint
+        constraint.db_id = metric_sqa.id
+        return constraint
 
     def _objective_threshold_from_sqa(
         self, metric: Metric, metric_sqa: SQAMetric

@@ -35,6 +35,7 @@ from ax.core.auxiliary import (
     AuxiliaryExperimentPurpose,
     TransferLearningMetadata,
 )
+from ax.core.data import Data
 from ax.core.experiment import Experiment
 from ax.core.experiment_status import ExperimentStatus
 from ax.core.generator_run import GeneratorRun
@@ -47,7 +48,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -68,7 +69,6 @@ from ax.exceptions.core import (
     UserInputError,
 )
 from ax.exceptions.storage import JSONDecodeError, SQADecodeError, SQAEncodeError
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.generation_strategy.transition_criterion import (
     MaxGenerationParallelism,
     MaxTrialsAwaitingData,
@@ -128,6 +128,7 @@ from ax.storage.sqa_store.save import (
 )
 from ax.storage.sqa_store.sqa_classes import (
     SQAAbandonedArm,
+    SQAAnalysisCard,
     SQAArm,
     SQAExperiment,
     SQAGeneratorRun,
@@ -183,6 +184,8 @@ from ax.utils.testing.modeling_stubs import (
 )
 from plotly import graph_objects as go, io as pio
 from pyre_extensions import assert_is_instance, none_throws
+from sqlalchemy.dialects import mysql, postgresql, sqlite
+from sqlalchemy.schema import CreateTable
 
 logger: Logger = get_logger(__name__)
 
@@ -208,6 +211,25 @@ class SQAStoreTest(TestCase):
             get_range_parameter(),  # w
             get_range_parameter2(),  # x
         ]
+
+    def test_data_round_trip_keeps_small_metric_values(self) -> None:
+        # pandas' default ``double_precision`` of 10 decimals zeroed small values.
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0],
+                "arm_name": ["0_0", "0_0"],
+                "metric_name": ["tiny", "nano"],
+                "metric_signature": ["tiny", "nano"],
+                "mean": [1.23456789e-12, 3.456789e-9],
+                "sem": [3.3e-13, 0.5],
+            }
+        )
+        config = SQAConfig()
+        sqa_data = Encoder(config).data_to_sqa(Data(df=df), trial_index=0, timestamp=0)
+        loaded = Decoder(config).data_from_sqa(sqa_data).df.set_index("metric_name")
+        self.assertAlmostEqual(loaded.loc["tiny", "mean"], 1.23456789e-12, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["nano", "mean"], 3.456789e-9, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["tiny", "sem"], 3.3e-13, delta=1e-15)
 
     def test_creation_of_test_db(self) -> None:
         init_test_engine_and_session_factory(tier_or_path=":memory:", force_init=True)
@@ -793,8 +815,8 @@ class SQAStoreTest(TestCase):
                     for constraint in none_throws(
                         gr.optimization_config
                     ).outcome_constraints:
-                        if isinstance(constraint, ScalarizedOutcomeConstraint):
-                            self.assertTrue(len(constraint.metric_names) > 0)
+                        if constraint.is_scalarized:
+                            self.assertIs(type(constraint), OutcomeConstraint)
 
     @patch(
         f"{Decoder.__module__}.Decoder.generator_run_from_sqa",
@@ -804,7 +826,6 @@ class SQAStoreTest(TestCase):
         f"{Decoder.__module__}.Decoder.trial_from_sqa",
         side_effect=Decoder(SQAConfig()).trial_from_sqa,
     )
-    # pyre-fixme[56]: Pyre was not able to infer the type of argument `ax.storage.sqa...
     @patch(
         f"{Decoder.__module__}.Decoder.experiment_from_sqa",
         side_effect=Decoder(SQAConfig()).experiment_from_sqa,
@@ -871,11 +892,17 @@ class SQAStoreTest(TestCase):
             self.assertNotEqual(loaded_experiment, exp)
             # Remove all fields that are not part of the reduced state and
             # check that everything else is equal as expected.
+            # pyrefly: ignore [missing-attribute]
             exp.trials.get(1).generator_run._generator_kwargs = None
+            # pyrefly: ignore [missing-attribute]
             exp.trials.get(1).generator_run._adapter_kwargs = None
+            # pyrefly: ignore [missing-attribute]
             exp.trials.get(1).generator_run._gen_metadata = None
+            # pyrefly: ignore [missing-attribute]
             exp.trials.get(1).generator_run._generator_state_after_gen = None
+            # pyrefly: ignore [missing-attribute]
             exp.trials.get(1).generator_run._search_space = None
+            # pyrefly: ignore [missing-attribute]
             exp.trials.get(1).generator_run._optimization_config = None
             self.assertEqual(loaded_experiment, exp)
             delete_experiment(exp_name=exp.name)
@@ -1062,6 +1089,7 @@ class SQAStoreTest(TestCase):
 
     def test_save_validation(self) -> None:
         with self.assertRaises(ValueError):
+            # pyrefly: ignore [bad-argument-type]
             save_experiment(self.experiment.trials[0])
 
         experiment = get_experiment_with_batch_trial()
@@ -1097,12 +1125,14 @@ class SQAStoreTest(TestCase):
                 with self.assertRaises(RuntimeError):
                     converted_object.evaluation_function(parameterization={})
 
+                # pyrefly: ignore [missing-attribute]
                 original_object.evaluation_function = None
                 converted_object.evaluation_function = None
                 # Experiment to SQA encoder stores the experiment subclass
                 # among its properties; we then remove the subclass when
                 # decoding. Removing subclass from original object here
                 # for parity with the expected decoded (converted) object.
+                # pyrefly: ignore [missing-attribute]
                 original_object._properties.pop(Keys.SUBCLASS)
 
             self.assertEqual(
@@ -1365,6 +1395,49 @@ class SQAStoreTest(TestCase):
         loaded_experiment = load_experiment(experiment.name)
         self.assertEqual(experiment, loaded_experiment)
 
+    def test_weighted_outcome_constraint_sql_roundtrip(self) -> None:
+        """SQL preserves modern constraint expressions, weights, and signatures."""
+        expression = "2 * cost - latency <= 10"
+        experiment = get_experiment_with_batch_trial()
+        experiment.add_tracking_metric(
+            Metric(name="cost", signature_override="canonical_cost")
+        )
+        experiment.add_tracking_metric(Metric(name="latency"))
+        constraint = OutcomeConstraint(
+            expression=expression,
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        config = none_throws(experiment.optimization_config)
+        config.outcome_constraints = [constraint]
+        save_experiment(experiment)
+
+        loaded = load_experiment(experiment.name)
+        (loaded_constraint,) = none_throws(
+            loaded.optimization_config
+        ).outcome_constraints
+        self.assertEqual(loaded_constraint.expression, expression)
+        self.assertEqual(loaded_constraint.metric_weights, constraint.metric_weights)
+        self.assertEqual(loaded_constraint.op, constraint.op)
+        self.assertEqual(loaded_constraint.bound, constraint.bound)
+
+    def test_decode_legacy_weighted_outcome_constraint(self) -> None:
+        """Decode component rows written before expressions were persisted."""
+        constraint = OutcomeConstraint(
+            expression="2*cost - latency <= 10",
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        row = self.encoder.outcome_constraint_to_sqa(outcome_constraint=constraint)
+        row.id = 123
+        row.properties = {}
+
+        decoded = self.decoder.metric_from_sqa(metric_sqa=row)
+        self.assertIs(type(decoded), OutcomeConstraint)
+        decoded = assert_is_instance(decoded, OutcomeConstraint)
+        self.assertEqual(decoded.db_id, 123)
+        self.assertEqual(dict(decoded.metric_weights), dict(constraint.metric_weights))
+        self.assertEqual(decoded.bound, constraint.bound)
+        self.assertEqual(decoded.op, constraint.op)
+
     def test_experiment_pruning_target_arm(self) -> None:
         experiment = get_experiment_with_batch_trial()
         pruning_target_parameterization = next(
@@ -1603,11 +1676,15 @@ class SQAStoreTest(TestCase):
         )
 
         test_test_profile = "test_profile_name"
+        outcome_constraint = OutcomeConstraint(
+            expression="m3 <= 0.5", metric_name_to_signature={"m3": "m3"}
+        )
         for expect_relativized_outcomes in (True, False):
             with self.subTest(f"{expect_relativized_outcomes=}"):
                 pref_config = PreferenceOptimizationConfig(
                     objective=multi_objective,
                     preference_profile_name=test_test_profile,
+                    outcome_constraints=[outcome_constraint],
                     expect_relativized_outcomes=expect_relativized_outcomes,
                 )
                 experiment = Experiment(
@@ -1629,6 +1706,9 @@ class SQAStoreTest(TestCase):
                 self.assertEqual(
                     loaded_config.expect_relativized_outcomes,
                     expect_relativized_outcomes,
+                )
+                self.assertEqual(
+                    loaded_config.outcome_constraints, [outcome_constraint]
                 )
                 loaded_objective = assert_is_instance(
                     loaded_config.objective, MultiObjective
@@ -1934,7 +2014,9 @@ class SQAStoreTest(TestCase):
         )
         with self.assertRaises(SQADecodeError):
             self.decoder.parameter_constraint_from_sqa(
-                sqa_parameter, self.dummy_parameters
+                sqa_parameter,
+                # pyrefly: ignore [bad-argument-type]
+                self.dummy_parameters,
             )
 
     def test_decode_sum_parameter_constraint_failure(self) -> None:
@@ -1945,7 +2027,9 @@ class SQAStoreTest(TestCase):
         )
         with self.assertRaises(SQADecodeError):
             self.decoder.parameter_constraint_from_sqa(
-                sqa_parameter, self.dummy_parameters
+                sqa_parameter,
+                # pyrefly: ignore [bad-argument-type]
+                self.dummy_parameters,
             )
 
     def test_metric_validation(self) -> None:
@@ -2137,9 +2221,11 @@ class SQAStoreTest(TestCase):
 
     def test_registry_additions(self) -> None:
         class MyRunner(Runner):
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def run():
                 pass
 
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def staging_required():
                 return False
 
@@ -2174,9 +2260,11 @@ class SQAStoreTest(TestCase):
 
     def test_registry_bundle(self) -> None:
         class MyRunner(Runner):
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def run():
                 pass
 
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def staging_required():
                 return False
 
@@ -2453,11 +2541,17 @@ class SQAStoreTest(TestCase):
         # state along with the generation strategy.
         self.assertNotEqual(new_generation_strategy.experiment, experiment)
         # Adjust experiment and GS to reduced state.
+        # pyrefly: ignore [missing-attribute]
         experiment.trials.get(0).generator_run._generator_kwargs = None
+        # pyrefly: ignore [missing-attribute]
         experiment.trials.get(0).generator_run._adapter_kwargs = None
+        # pyrefly: ignore [missing-attribute]
         experiment.trials.get(0).generator_run._gen_metadata = None
+        # pyrefly: ignore [missing-attribute]
         experiment.trials.get(0).generator_run._generator_state_after_gen = None
+        # pyrefly: ignore [missing-attribute]
         experiment.trials.get(0).generator_run._search_space = None
+        # pyrefly: ignore [missing-attribute]
         experiment.trials.get(0).generator_run._optimization_config = None
         generation_strategy._generator_runs[0]._generator_kwargs = None
         generation_strategy._generator_runs[0]._adapter_kwargs = None
@@ -2644,7 +2738,9 @@ class SQAStoreTest(TestCase):
 
     def test_update_generation_strategy_steps(self) -> None:
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         save_experiment(experiment=experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
 
@@ -2797,7 +2893,6 @@ class SQAStoreTest(TestCase):
         )
         self.assertTrue(immutable)
 
-    # pyre-fixme[56]: Pyre was not able to infer the type of argument `ax.storage.sqa...
     @patch(
         f"{Decoder.__module__}.Decoder.generator_run_from_sqa",
         side_effect=Decoder(SQAConfig()).generator_run_from_sqa,
@@ -2999,6 +3094,18 @@ class SQAStoreTest(TestCase):
         with self.assertRaises(ValueError):
             create_all_tables(engine)
 
+    def test_analysis_card_ttl_ddl_has_no_server_default(self) -> None:
+        self.assertIsNone(SQAAnalysisCard.__table__.c.ttl_timestamp.server_default)
+        for dialect_mod in (sqlite, postgresql, mysql):
+            with self.subTest(dialect=dialect_mod.__name__):
+                ddl = str(
+                    CreateTable(SQAAnalysisCard.__table__).compile(
+                        dialect=dialect_mod.dialect()
+                    )
+                )
+                self.assertIn("ttl_timestamp BIGINT NOT NULL", ddl)
+                self.assertNotIn("DEFAULT", ddl)
+
     def test_analysis_card(self) -> None:
         test_df = pd.DataFrame(
             columns=["a", "b"],
@@ -3064,6 +3171,11 @@ class SQAStoreTest(TestCase):
                 big_group,
                 self.experiment,
             )
+            for saved_card in get_session().query(SQAAnalysisCard).all():
+                self.assertEqual(
+                    saved_card.ttl_timestamp,
+                    int(saved_card.timestamp.timestamp()),
+                )
 
         with self.subTest("test_load_analysis_cards"):
             loaded_analysis_cards = load_analysis_cards_by_experiment_name(
@@ -3119,7 +3231,9 @@ class SQAStoreTest(TestCase):
     def test_delete_generation_strategy(self) -> None:
         # GIVEN an experiment with a generation strategy
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         generation_strategy.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
@@ -3127,8 +3241,8 @@ class SQAStoreTest(TestCase):
         # AND GIVEN another experiment with a generation strategy
         experiment2 = get_branin_experiment()
         experiment2.name = "experiment2"
-        generation_strategy2 = choose_generation_strategy_legacy(
-            experiment2.search_space
+        generation_strategy2 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
         )
         generation_strategy2.experiment = experiment2
         save_experiment(experiment2)
@@ -3151,7 +3265,9 @@ class SQAStoreTest(TestCase):
     def test_delete_generation_strategy_max_gs_to_delete(self) -> None:
         # GIVEN an experiment with a generation strategy
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         generation_strategy.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
@@ -3172,7 +3288,9 @@ class SQAStoreTest(TestCase):
 
     def test_load_latest_generation_strategy_when_multiple_exist(self) -> None:
         experiment = get_branin_experiment()
-        gs1 = choose_generation_strategy_legacy(experiment.search_space)
+        gs1 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         gs1.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=gs1)
@@ -3182,7 +3300,9 @@ class SQAStoreTest(TestCase):
         )
 
         # create a second generation strategy for the experiment
-        gs2 = choose_generation_strategy_legacy(experiment.search_space)
+        gs2 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         gs2._name = "second_gs"
         gs2.experiment = experiment
         save_generation_strategy(generation_strategy=gs2)

@@ -15,8 +15,9 @@ from unittest.mock import patch, PropertyMock
 import numpy as np
 import pandas as pd
 from ax.adapter.cross_validation import AssessModelFitResult
-from ax.adapter.registry import Generators
 from ax.adapter.torch import TorchAdapter
+from ax.api.utils.generation_strategy_dispatch import choose_generation_strategy
+from ax.api.utils.structs import GenerationStrategyDispatchStruct
 from ax.core.arm import Arm
 from ax.core.experiment import Experiment
 from ax.core.generator_run import GeneratorRun
@@ -29,7 +30,6 @@ from ax.core.optimization_config import (
 from ax.core.outcome_constraint import ObjectiveThreshold, OutcomeConstraint
 from ax.core.types import ComparisonOp
 from ax.exceptions.core import DataRequiredError, UserInputError
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.metrics.noisy_function import GenericNoisyFunctionMetric
 from ax.service.ax_client import AxClient
 from ax.service.utils.best_point import (
@@ -387,10 +387,10 @@ class TestBestPointUtils(TestCase):
     @mock_botorch_optimize
     def test_best_from_model_prediction(self) -> None:
         exp = get_branin_experiment()
-        gs = choose_generation_strategy_legacy(
-            search_space=exp.search_space,
-            num_initialization_trials=3,
-            suggested_model_override=Generators.BOTORCH_MODULAR,
+        gs = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(
+                initialization_budget=3, initialize_with_center=False
+            ),
         )
 
         for _ in range(3):
@@ -468,6 +468,7 @@ class TestBestPointUtils(TestCase):
         # It works even when there are no predictions already stored on the
         # GeneratorRun
         for trial in exp.trials.values():
+            # pyrefly: ignore [missing-attribute]
             trial.generator_run._best_arm_predictions = None
         res = get_best_parameters_from_model_predictions_with_trial_index(
             experiment=exp, adapter=gs.adapter
@@ -622,7 +623,6 @@ class TestBestPointUtils(TestCase):
 
     def test_best_raw_objective_point_scalarized(self) -> None:
         exp = get_branin_experiment()
-        gs = choose_generation_strategy_legacy(search_space=exp.search_space)
         exp.optimization_config = OptimizationConfig(
             ScalarizedObjective(metrics=[get_branin_metric()], minimize=True)
         )
@@ -630,7 +630,7 @@ class TestBestPointUtils(TestCase):
             get_best_raw_objective_point_with_trial_index(exp)
         self.assertIsNone(
             get_best_parameters_from_model_predictions_with_trial_index(
-                experiment=exp, adapter=gs.adapter
+                experiment=exp, adapter=None
             )
         )
         self.assertIsNone(get_best_by_raw_objective_with_trial_index(experiment=exp))
@@ -644,7 +644,6 @@ class TestBestPointUtils(TestCase):
 
     def test_best_raw_objective_point_scalarized_multi(self) -> None:
         exp = get_branin_experiment()
-        gs = choose_generation_strategy_legacy(search_space=exp.search_space)
         exp.optimization_config = OptimizationConfig(
             ScalarizedObjective(
                 metrics=[get_branin_metric(), get_branin_metric(lower_is_better=False)],
@@ -656,7 +655,7 @@ class TestBestPointUtils(TestCase):
             get_best_raw_objective_point_with_trial_index(experiment=exp)
         self.assertIsNone(
             get_best_parameters_from_model_predictions_with_trial_index(
-                experiment=exp, adapter=gs.adapter
+                experiment=exp, adapter=None
             )
         )
         self.assertIsNone(get_best_by_raw_objective_with_trial_index(experiment=exp))
@@ -949,6 +948,40 @@ class TestBestPointUtils(TestCase):
             df.index, feasible_series.index, check_names=False
         )
 
+    def test_is_row_feasible_scalarized_constraint(self) -> None:
+        """is_row_feasible evaluates multi-metric constraints across components."""
+        opt_config = OptimizationConfig(
+            objective=Objective(metric=Metric(name="obj"), minimize=False),
+            outcome_constraints=[
+                OutcomeConstraint(
+                    expression="2 * m1 + m2 <= 10.0",
+                    metric_name_to_signature={"m1": "m1", "m2": "m2"},
+                )
+            ],
+        )
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0, 1, 1, 2],
+                "arm_name": [
+                    "feasible",
+                    "feasible",
+                    "infeasible",
+                    "infeasible",
+                    "partial",
+                ],
+                "metric_name": ["m1", "m2", "m1", "m2", "m1"],
+                # feasible: 2*3 + 3 = 9 <= 10
+                # infeasible: 2*4 + 5 = 13 > 10 (sem=0)
+                # partial: missing m2 -> undetermined
+                "mean": [3.0, 3.0, 4.0, 5.0, 1.0],
+                "sem": [0.0, 0.0, 0.0, 0.0, 0.0],
+            }
+        )
+        feasible_series = is_row_feasible(
+            df=df, optimization_config=opt_config, undetermined_value=None
+        )
+        self.assertEqual(list(feasible_series), [True, True, False, False, None])
+
     def test_compare_to_baseline_select_baseline_name_default_first_trial(self) -> None:
         OBJECTIVE_METRIC = "objective"
         true_obj_metric = Metric(name=OBJECTIVE_METRIC, lower_is_better=True)
@@ -1030,16 +1063,17 @@ class TestBestPointUtils(TestCase):
         - Appropriate warning messages are logged
         """
         exp = get_branin_experiment()
-        gs = choose_generation_strategy_legacy(
-            search_space=exp.search_space,
-            num_initialization_trials=3,
-            suggested_model_override=Generators.BOTORCH_MODULAR,
+        gs = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(
+                initialization_budget=3, initialize_with_center=False
+            ),
         )
 
         # Create a ScalarizedObjective with multiple metrics
         metric1 = get_branin_metric(name="branin")
         metric2 = GenericNoisyFunctionMetric(
             name="distance_from_origin",
+            # pyrefly: ignore [unsupported-operation]
             f=lambda params: (params["x1"] ** 2 + params["x2"] ** 2) ** 0.5,
             noise_sd=0.01,
             lower_is_better=True,
@@ -1174,16 +1208,17 @@ class TestBestPointUtils(TestCase):
         with ScalarizedObjective using actual metric evaluations (not mocks).
         """
         exp = get_branin_experiment()
-        gs = choose_generation_strategy_legacy(
-            search_space=exp.search_space,
-            num_initialization_trials=3,
-            suggested_model_override=Generators.BOTORCH_MODULAR,
+        gs = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(
+                initialization_budget=3, initialize_with_center=False
+            ),
         )
 
         # Create a ScalarizedObjective with branin and distance metrics
         metric1 = get_branin_metric(name="branin")
         metric2 = GenericNoisyFunctionMetric(
             name="distance",
+            # pyrefly: ignore [unsupported-operation]
             f=lambda params: (params["x1"] ** 2 + params["x2"] ** 2) ** 0.5,
             noise_sd=0.01,
             lower_is_better=True,

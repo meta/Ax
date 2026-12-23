@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from collections.abc import Generator
 from datetime import datetime, timedelta
@@ -28,6 +27,7 @@ def to_ts(ds: str) -> datetime:
 
 def _ts_to_pandas(ts: int) -> pd.Timestamp:
     """Convert int timestamp into pandas timestamp."""
+    # pyrefly: ignore [bad-return]
     return pd.Timestamp(datetime.fromtimestamp(ts))
 
 

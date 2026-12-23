@@ -48,6 +48,7 @@ class TorchUtilsTest(TestCase):
 
     def test_get_X_pending_and_observed(self) -> None:
         def _to_obs_set(X: torch.Tensor) -> set[tuple[float]]:
+            # pyrefly: ignore [bad-return]
             return {tuple(float(x_i) for x_i in x) for x in X}
 
         # Apply filter normally
@@ -101,7 +102,7 @@ class TorchUtilsTest(TestCase):
         f"{get_botorch_objective_and_transform.__module__}.get_infeasible_cost",
         return_value=1.0,
     )
-    def test_get_botorch_objective(self, _) -> None:
+    def test_get_botorch_objective(self, _: MagicMock) -> None:
         # For KG with outcome constraints, use a ConstrainedMCObjective
         obj, tf = get_botorch_objective_and_transform(
             botorch_acqf_class=qKnowledgeGradient,

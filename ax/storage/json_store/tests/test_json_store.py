@@ -4,10 +4,10 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import dataclasses
 import json
+import math
 import os
 import tempfile
 from collections import OrderedDict
@@ -55,9 +55,16 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.parameter import ChoiceParameter, ParameterType
+from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.parameter import (
+    ChoiceParameter,
+    FixedParameter,
+    ParameterType,
+    RangeParameter,
+)
 from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.runner import Runner
+from ax.core.types import ComparisonOp
 from ax.exceptions.core import AxStorageWarning, UnsupportedError
 from ax.exceptions.storage import JSONDecodeError, JSONEncodeError
 from ax.generation_strategy.center_generation_node import CenterGenerationNode
@@ -196,7 +203,7 @@ from botorch.models.map_saas import (
     AdditiveMapSaasSingleTaskGP,
     EnsembleMapSaasSingleTaskGP,
 )
-from botorch.models.transforms.input import Normalize
+from botorch.models.transforms.input import Log10, Normalize
 from botorch.models.transforms.outcome import Standardize
 from botorch.sampling.normal import SobolQMCNormalSampler
 from gpytorch.mlls.exact_marginal_log_likelihood import ExactMarginalLogLikelihood
@@ -399,7 +406,7 @@ TEST_CASES: list[tuple[str, Callable[..., Any]]] = [
     ("ParameterConstraint", get_equality_parameter_constraint),
     ("RangeParameter", get_range_parameter),
     ("ScalarizedObjective", get_scalarized_objective),
-    ("ScalarizedOutcomeConstraint", get_scalarized_outcome_constraint),
+    ("OutcomeConstraint", get_scalarized_outcome_constraint),
     ("OrchestratorOptions", get_default_orchestrator_options),
     ("OrchestratorOptions", get_orchestrator_options_batch_trial),
     ("SearchSpace", get_search_space),
@@ -566,6 +573,7 @@ class JSONStoreTest(TestCase):
     def test_SaveValidation(self) -> None:
         with self.assertRaises(ValueError):
             save_experiment(
+                # pyrefly: ignore [bad-argument-type]
                 self.experiment.trials[0],
                 "test.json",
                 encoder_registry=CORE_ENCODER_REGISTRY,
@@ -651,13 +659,120 @@ class JSONStoreTest(TestCase):
                 else:
                     raise e
 
+    def test_weighted_outcome_constraint_json_roundtrip(self) -> None:
+        """All OutcomeConstraints (single, multi-metric, and legacy factory)
+        serialize uniformly via expression and round-trip standalone and inside
+        an Experiment, while legacy JSON formats still decode.
+        """
+        expression = "2 * cost - latency <= 10"
+        cost = Metric(name="cost", signature_override="canonical_cost")
+        latency = Metric(name="latency")
+        expr_constraint = OutcomeConstraint(
+            expression=expression,
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        legacy_constraint = ScalarizedOutcomeConstraint(
+            metrics=[cost, latency],
+            weights=[0.3, 0.7],
+            op=ComparisonOp.GEQ,
+            bound=-5.0,
+            relative=False,
+        )
+
+        # Standalone round-trips serialize uniformly as OutcomeConstraint.
+        for constraint in (expr_constraint, legacy_constraint):
+            with self.subTest(expression=constraint.expression):
+                encoded = json.loads(json.dumps(object_to_json(constraint)))
+                self.assertEqual(encoded["__type"], "OutcomeConstraint")
+                self.assertIn("expression", encoded)
+                decoded = object_from_json(encoded)
+                self.assertIs(type(decoded), OutcomeConstraint)
+                self.assertEqual(decoded, constraint)
+                self.assertEqual(
+                    dict(decoded.metric_weights), dict(constraint.metric_weights)
+                )
+                self.assertEqual(decoded.op, constraint.op)
+                self.assertEqual(decoded.bound, constraint.bound)
+                self.assertEqual(decoded.relative, constraint.relative)
+
+        # Experiment-level round-trip exercises `_build_opt_config_dict`.
+        experiment = get_experiment_with_batch_and_single_trial()
+        experiment.add_tracking_metric(cost)
+        experiment.add_tracking_metric(latency)
+        opt_config = none_throws(experiment.optimization_config)
+        opt_config.outcome_constraints = [expr_constraint, legacy_constraint]
+
+        encoded_exp = json.loads(json.dumps(object_to_json(experiment)))
+        decoded_exp = object_from_json(encoded_exp)
+        decoded_constraints = none_throws(
+            decoded_exp.optimization_config
+        ).outcome_constraints
+        self.assertEqual(decoded_constraints, [expr_constraint, legacy_constraint])
+        for expected, actual in zip(
+            [expr_constraint, legacy_constraint],
+            decoded_constraints,
+            strict=True,
+        ):
+            self.assertIs(type(actual), OutcomeConstraint)
+            self.assertEqual(dict(actual.metric_weights), dict(expected.metric_weights))
+            self.assertEqual(actual.op, expected.op)
+            self.assertEqual(actual.bound, expected.bound)
+            self.assertEqual(actual.relative, expected.relative)
+
+        # Legacy JSON payloads still decode cleanly; ScalarizedOutcomeConstraint
+        # decodes directly to OutcomeConstraint.
+        legacy_payloads = [
+            {
+                "__type": "OutcomeConstraint",
+                "metric": object_to_json(cost),
+                "op": {"__type": "ComparisonOp", "name": "LEQ"},
+                "bound": 10.0,
+                "relative": False,
+            },
+            {
+                "__type": "ObjectiveThreshold",
+                "metric": object_to_json(latency),
+                "op": {"__type": "ComparisonOp", "name": "GEQ"},
+                "bound": 1.0,
+                "relative": False,
+            },
+            {
+                "__type": "ScalarizedOutcomeConstraint",
+                "metrics": [object_to_json(cost), object_to_json(latency)],
+                "weights": [2.0, -1.0],
+                "op": {"__type": "ComparisonOp", "name": "LEQ"},
+                "bound": 10.0,
+                "relative": False,
+            },
+        ]
+        for payload in legacy_payloads:
+            legacy_type = payload["__type"]
+            with self.subTest(legacy_type=legacy_type):
+                decoded = object_from_json(payload)
+                self.assertIsInstance(decoded, OutcomeConstraint)
+                if legacy_type == "ScalarizedOutcomeConstraint":
+                    self.assertIs(type(decoded), OutcomeConstraint)
+                reencoded = object_to_json(decoded)
+                self.assertEqual(reencoded["__type"], "OutcomeConstraint")
+                self.assertEqual(object_from_json(reencoded), decoded)
+
+    def test_model_config_with_log10_roundtrip(self) -> None:
+        config = ModelConfig(
+            input_transform_classes=[Log10],
+            input_transform_options={"Log10": {"indices": [1]}},
+        )
+        decoded = object_from_json(json.loads(json.dumps(object_to_json(config))))
+        self.assertEqual(decoded, config)
+
     def test_EncodeDecode_dataclass_with_initvar(self) -> None:
         @dataclasses.dataclass
         class TestDataclass:
             a_field: int
             not_a_field: dataclasses.InitVar[int | None] = None
 
+            # pyrefly: ignore [bad-function-definition]
             def __post_init__(self, doesnt_serialize: None) -> None:
+                # pyrefly: ignore [missing-attribute]
                 self.not_a_field = 1
 
         obj = TestDataclass(a_field=-1)
@@ -669,6 +784,112 @@ class JSONStoreTest(TestCase):
         self.assertEqual(recovered.a_field, -1)
         self.assertEqual(recovered.not_a_field, 1)
         self.assertEqual(obj, recovered)
+
+    def test_EncodeDecode_non_finite_floats(self) -> None:
+        obj = {
+            "python_nan": float("nan"),
+            "numpy_nan": np.float64(float("nan")),
+            "python_inf": float("inf"),
+            "python_negative_inf": float("-inf"),
+            "nested": [np.float32(float("nan")), {"inf": np.float64(float("inf"))}],
+            "ndarray": np.array([[1.0, np.nan], [np.inf, -np.inf]]),
+            "tensor": torch.tensor(
+                [[1.0, float("nan")], [float("inf"), -float("inf")]]
+            ),
+            "set": {float("inf"), float("-inf")},
+        }
+
+        obj_json = object_to_json(
+            obj,
+            encoder_registry=CORE_ENCODER_REGISTRY,
+            class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+        )
+        serialized = json.dumps(obj_json, allow_nan=False)
+        json.loads(
+            serialized,
+            parse_constant=lambda constant: self.fail(
+                f"Invalid JSON constant found: {constant}"
+            ),
+        )
+        self.assertNotIn("NaN", serialized)
+        self.assertNotIn("Infinity", serialized)
+        self.assertNotIn("-Infinity", serialized)
+
+        recovered = object_from_json(
+            obj_json,
+            decoder_registry=CORE_DECODER_REGISTRY,
+            class_decoder_registry=CORE_CLASS_DECODER_REGISTRY,
+        )
+        self.assertTrue(math.isnan(recovered["python_nan"]))
+        self.assertTrue(math.isnan(recovered["numpy_nan"]))
+        self.assertEqual(recovered["python_inf"], float("inf"))
+        self.assertEqual(recovered["python_negative_inf"], float("-inf"))
+        self.assertTrue(math.isnan(recovered["nested"][0]))
+        self.assertEqual(recovered["nested"][1]["inf"], float("inf"))
+        self.assertTrue(np.isnan(recovered["ndarray"][0, 1]))
+        self.assertEqual(recovered["ndarray"][1, 0], float("inf"))
+        self.assertEqual(recovered["ndarray"][1, 1], float("-inf"))
+        self.assertTrue(torch.isnan(recovered["tensor"][0, 1]))
+        self.assertTrue(torch.isinf(recovered["tensor"][1, 0]))
+        self.assertTrue(torch.isinf(recovered["tensor"][1, 1]))
+        self.assertLess(recovered["tensor"][1, 1].item(), 0)
+        self.assertEqual(recovered["set"], {float("inf"), float("-inf")})
+
+    def test_EncodeDecode_zero_dimensional_non_finite_arrays_and_tensors(self) -> None:
+        obj = {
+            "ndarray": np.array(np.nan),
+            "tensor": torch.tensor(float("nan")),
+        }
+
+        obj_json = object_to_json(
+            obj,
+            encoder_registry=CORE_ENCODER_REGISTRY,
+            class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+        )
+        serialized = json.dumps(obj_json, allow_nan=False)
+        json.loads(
+            serialized,
+            parse_constant=lambda constant: self.fail(
+                f"Invalid JSON constant found: {constant}"
+            ),
+        )
+        self.assertNotIn("NaN", serialized)
+
+        recovered = object_from_json(
+            obj_json,
+            decoder_registry=CORE_DECODER_REGISTRY,
+            class_decoder_registry=CORE_CLASS_DECODER_REGISTRY,
+        )
+        self.assertTrue(np.isnan(recovered["ndarray"]))
+        self.assertTrue(torch.isnan(recovered["tensor"]))
+
+    def test_Encode_finite_arrays_and_tensors_unchanged(self) -> None:
+        ndarray = np.array([[1.0, 2.0], [3.0, 4.0]])
+        tensor = torch.tensor(
+            [[1.0, 2.0], [3.0, 4.0]], dtype=torch.float64, device=torch.device("cpu")
+        )
+
+        self.assertEqual(
+            object_to_json(
+                ndarray,
+                encoder_registry=CORE_ENCODER_REGISTRY,
+                class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+            ),
+            {"__type": "ndarray", "value": [[1.0, 2.0], [3.0, 4.0]]},
+        )
+        self.assertEqual(
+            object_to_json(
+                tensor,
+                encoder_registry=CORE_ENCODER_REGISTRY,
+                class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+            ),
+            {
+                "__type": "Tensor",
+                "value": [[1.0, 2.0], [3.0, 4.0]],
+                "dtype": {"__type": "torch_dtype", "value": "torch.float64"},
+                "device": {"__type": "torch_device", "value": "cpu"},
+            },
+        )
 
     def test_EncodeDecodeTorchTensor(self) -> None:
         x = torch.tensor(
@@ -885,6 +1106,40 @@ class JSONStoreTest(TestCase):
             )
             self.assertIsInstance(data, Data)
 
+    def test_encode_decode_data_keeps_small_metric_values(self) -> None:
+        # pandas' default ``double_precision`` of 10 decimal places turned
+        # small means / SEMs into 0.0 and dropped digits of larger ones.
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0, 0],
+                "arm_name": ["0_0", "0_0", "0_0"],
+                "metric_name": ["tiny", "regular", "nano"],
+                "metric_signature": ["tiny", "regular", "nano"],
+                "mean": [1.23456789e-12, 0.123456789012, 3.456789e-9],
+                "sem": [3.3e-13, 0.5, 0.5],
+            }
+        )
+        data_json = object_to_json(
+            Data(df=df),
+            encoder_registry=CORE_ENCODER_REGISTRY,
+            class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+        )
+        loaded = object_from_json(
+            data_json,
+            decoder_registry=CORE_DECODER_REGISTRY,
+            class_decoder_registry=CORE_CLASS_DECODER_REGISTRY,
+        )
+        self.assertIsInstance(loaded, Data)
+        loaded_df = loaded.df.set_index("metric_name")
+        self.assertAlmostEqual(
+            loaded_df.loc["tiny", "mean"], 1.23456789e-12, delta=1e-15
+        )
+        self.assertAlmostEqual(loaded_df.loc["nano", "mean"], 3.456789e-9, delta=1e-15)
+        self.assertAlmostEqual(loaded_df.loc["tiny", "sem"], 3.3e-13, delta=1e-15)
+        self.assertAlmostEqual(
+            loaded_df.loc["regular", "mean"], 0.123456789012, delta=1e-14
+        )
+
     def test_EncodeDecodeNumpy(self) -> None:
         arr = np.array([[1, 2, 3], [4, 5, 6]])
         self.assertTrue(
@@ -952,9 +1207,11 @@ class JSONStoreTest(TestCase):
 
     def test_RegistryAdditions(self) -> None:
         class MyRunner(Runner):
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def run():
                 pass
 
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def staging_required():
                 return False
 
@@ -995,9 +1252,11 @@ class JSONStoreTest(TestCase):
             pass
 
         class MyRunner(Runner):
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def run():
                 pass
 
+            # pyrefly: ignore [bad-function-definition, bad-override]
             def staging_required():
                 return False
 
@@ -1571,12 +1830,15 @@ class JSONStoreTest(TestCase):
             "warm_start_refit": True,
         }
         expected_object = get_botorch_model_with_surrogate_spec(with_covar_module=False)
+        # pyrefly: ignore [missing-attribute]
         expected_object.surrogate_spec.model_configs[0].input_transform_classes = None
+        # pyrefly: ignore [missing-attribute]
         expected_object.surrogate_spec.model_configs[0].name = "from deprecated args"
         # The new default value is None; we need to manually set it to the old value
         self.assertIsNone(
             none_throws(expected_object.surrogate_spec).model_configs[0].mll_class
         )
+        # pyrefly: ignore [missing-attribute]
         expected_object.surrogate_spec.model_configs[
             0
         ].mll_class = ExactMarginalLogLikelihood
@@ -1628,6 +1890,7 @@ class JSONStoreTest(TestCase):
             extra_args = {}
             if legacy_input_transform:
                 extra_args["input_transform_classes"] = [Normalize]
+                # pyrefly: ignore [unsupported-operation]
                 extra_args["input_transform_options"] = {
                     "Normalize": {
                         "d": 7,
@@ -1643,6 +1906,7 @@ class JSONStoreTest(TestCase):
                     }
                 }
             else:
+                # pyrefly: ignore [unsupported-operation]
                 extra_args["input_transform_classes"] = None
             new_object = SurrogateSpec(
                 model_configs=[
@@ -1650,6 +1914,7 @@ class JSONStoreTest(TestCase):
                         botorch_model_class=SingleTaskGP,
                         mll_class=ExactMarginalLogLikelihood,
                         name="from deprecated args",
+                        # pyrefly: ignore [bad-argument-type]
                         **extra_args,
                     )
                 ],
@@ -1774,8 +2039,12 @@ class JSONStoreTest(TestCase):
         # Setup: create PreferenceOptimizationConfig with
         # pruning_target_parameterization
         pruning_target_parameterization = get_arm()
+        outcome_constraint = get_outcome_constraint(
+            metric=Metric(name="constraint_metric"), relative=False
+        )
         preference_config = PreferenceOptimizationConfig(
             objective=get_multi_objective(),
+            outcome_constraints=[outcome_constraint],
             pruning_target_parameterization=pruning_target_parameterization,
             preference_profile_name="default",
         )
@@ -1998,6 +2267,61 @@ class JSONStoreTest(TestCase):
                 for warning in cm.output
             )
         )
+
+    def test_parameter_backfill_and_default_value_round_trip(self) -> None:
+        """``backfill_value`` and ``default_value`` (set when a parameter is
+        disabled) must survive a JSON round trip for range, choice and fixed
+        parameters."""
+        parameters = [
+            RangeParameter(
+                name="r",
+                parameter_type=ParameterType.FLOAT,
+                lower=0.0,
+                upper=1.0,
+                backfill_value=0.0,
+                default_value=0.5,
+            ),
+            ChoiceParameter(
+                name="c",
+                parameter_type=ParameterType.STRING,
+                values=["a", "b"],
+                backfill_value="a",
+                default_value="b",
+            ),
+            FixedParameter(
+                name="f",
+                parameter_type=ParameterType.INT,
+                value=3,
+                backfill_value=3,
+                default_value=3,
+            ),
+        ]
+        for parameter in parameters:
+            with self.subTest(parameter=parameter.name):
+                loaded = object_from_json(
+                    object_to_json(
+                        parameter,
+                        encoder_registry=CORE_ENCODER_REGISTRY,
+                        class_encoder_registry=CORE_CLASS_ENCODER_REGISTRY,
+                    ),
+                    decoder_registry=CORE_DECODER_REGISTRY,
+                    class_decoder_registry=CORE_CLASS_DECODER_REGISTRY,
+                )
+                self.assertEqual(loaded.backfill_value, parameter.backfill_value)
+                self.assertEqual(loaded.default_value, parameter.default_value)
+                self.assertTrue(loaded.is_disabled)
+
+    def test_parameter_json_omits_unset_backfill_and_default(self) -> None:
+        parameters = [
+            RangeParameter("r", ParameterType.FLOAT, 0.0, 1.0),
+            ChoiceParameter("c", ParameterType.STRING, ["a", "b"]),
+            FixedParameter("f", ParameterType.INT, 3),
+        ]
+        for parameter in parameters:
+            with self.subTest(parameter=parameter.name):
+                parameter_json = object_to_json(parameter)
+                self.assertNotIn("backfill_value", parameter_json)
+                self.assertNotIn("default_value", parameter_json)
 
     def test_arm_parameter_values_cast_to_parameter_type(self) -> None:
         """Test that arm parameter values are cast to the appropriate type on load."""

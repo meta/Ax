@@ -183,6 +183,7 @@ class BoTorchGeneratorTest(TestCase):
             linear_constraints=self.linear_constraints,
             fixed_features=self.fixed_features,
             pending_observations=self.pending_observations,
+            # pyrefly: ignore [bad-argument-type]
             model_gen_options=self.model_gen_options,
         )
         self.moo_torch_opt_config = dataclasses.replace(
@@ -191,8 +192,10 @@ class BoTorchGeneratorTest(TestCase):
             objective_thresholds=self.moo_objective_thresholds,
             outcome_constraints=self.moo_outcome_constraints,
             model_gen_options={
+                # pyrefly: ignore [bad-assignment]
                 Keys.OPTIMIZER_KWARGS: self.optimizer_options,
                 Keys.ACQF_KWARGS: {"eta": 3.0},
+                # pyrefly: ignore [bad-assignment]
                 Keys.AX_ACQUISITION_KWARGS: {Keys.SUBSET_MODEL: True},
             },
         )
@@ -816,8 +819,9 @@ class BoTorchGeneratorTest(TestCase):
         )
         self.assertEqual(importances.shape, (2, 1, 3))
         # Add model we don't support
+        # pyrefly: ignore [bad-argument-type]
         vanilla_model.covar_module = None
-        model.surrogate._model = vanilla_model  # pyre-ignore
+        model.surrogate._model = vanilla_model
         with self.assertRaisesRegex(
             NotImplementedError,
             "Failed to extract lengthscales from `m.covar_module` "
@@ -1104,6 +1108,7 @@ class BoTorchGeneratorTest(TestCase):
         self.assertTrue(
             torch.equal(
                 training_data.Yvar,
+                # pyrefly: ignore [bad-argument-type]
                 torch.cat([ds.Yvar for ds in self.moo_training_data], dim=-1),
             )
         )
@@ -1123,6 +1128,7 @@ class BoTorchGeneratorTest(TestCase):
         self.assertIsInstance(ckwargs["objective"], WeightedMCMultiOutputObjective)
         self.assertTrue(
             torch.equal(
+                # pyrefly: ignore [bad-argument-type]
                 ckwargs["objective"].weights,
                 extract_objectives(self.moo_objective_weights)[1],
             )
@@ -1218,6 +1224,7 @@ class BoTorchGeneratorTest(TestCase):
         model = BoTorchGenerator(
             surrogate=surrogate,
             acquisition_class=MultiAcquisition,
+            # pyrefly: ignore [bad-argument-type]
             botorch_acqf_classes_with_options=botorch_acqf_classes_with_options,
         )
 

@@ -109,6 +109,7 @@ class Log(Transform):
 
                     # Apply log10 transformation
                     transformed_values = [
+                        # pyrefly: ignore [bad-argument-type]
                         assert_is_instance(math.log10(float(v)), TParamValue)
                         for v in values
                     ]
@@ -119,6 +120,7 @@ class Log(Transform):
                     if dependents is not None:
                         dependents = {
                             math.log10(
+                                # pyrefly: ignore [bad-argument-type]
                                 float(assert_is_instance_of_tuple(k, (float, int)))
                             ): v
                             for k, v in dependents.items()
@@ -155,7 +157,10 @@ class Log(Transform):
                     if p_name in self.original_values:
                         val = assert_is_instance_of_tuple(
                             min(
-                                self.original_values[p_name], key=lambda x: abs(x - val)
+                                # pyrefly: ignore [unsupported-operation]
+                                self.original_values[p_name],
+                                # pyrefly: ignore [unsupported-operation]
+                                key=lambda x: abs(x - val),
                             ),
                             (float, int),
                         )

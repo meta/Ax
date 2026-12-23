@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -64,6 +63,7 @@ class UnitX(Transform):
         for obsf in observation_features:
             for p_name, (l, u) in self.bounds.items():
                 if p_name in obsf.parameters:
+                    # pyrefly: ignore [bad-argument-type]
                     param = float(obsf.parameters[p_name])
                     obsf.parameters[p_name] = self._normalize_value(param, (l, u))
         return observation_features
@@ -120,6 +120,7 @@ class UnitX(Transform):
         for obsf in observation_features:
             for p_name, (l, u) in self.bounds.items():
                 if p_name in obsf.parameters:
+                    # pyrefly: ignore [bad-argument-type]
                     param = float(obsf.parameters[p_name])
                     obsf.parameters[p_name] = param * (u - l) + l
         return observation_features

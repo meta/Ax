@@ -60,10 +60,11 @@ class AddExecutionViability(Transform):
 
     Example usage:
         >>> transform = AddExecutionViability(
+        ...     adapter=adapter,
         ...     config={
         ...         "feasibility_threshold": 0.8,
         ...         "min_abandoned_trials": 3,
-        ...     }
+        ...     },
         ... )
         >>> # Transform adds execution viability constraint to optimization
         >>> new_opt_config = transform.transform_optimization_config(opt_config)

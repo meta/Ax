@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from collections.abc import Callable, Iterable, Sequence
 from copy import deepcopy
@@ -251,6 +250,7 @@ def compute_metric_availability(
     if len(data.metric_names) > 0:
         df = data.full_df
         for trial_idx, group in df.groupby("trial_index")["metric_name"]:
+            # pyrefly: ignore [bad-argument-type]
             metrics_per_trial[int(trial_idx)] = set(group.unique())
 
     # Compute availability for each trial.
@@ -732,12 +732,16 @@ def _sort_trials(
                 (
                     # if the trial is running, we set end time to now for sorting ease
                     (
-                        _time_trial_completed_safe(trial=t).timestamp()
+                        _time_trial_completed_safe(
+                            trial=t  # pyrefly: ignore [bad-argument-type]
+                        ).timestamp()  # pyrefly: ignore [bad-argument-type]
                         if not trials_are_running
                         else default_time_run_started.timestamp()
                     )
                     - _time_trial_started_safe(
-                        trial=t, default_time_run_started=default_time_run_started
+                        trial=t,  # pyrefly: ignore [bad-argument-type]
+                        # pyrefly: ignore [bad-argument-type]
+                        default_time_run_started=default_time_run_started,
                     ).timestamp()
                 )
                 // twelve_hours_in_secs

@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from typing import final
 
@@ -25,6 +24,7 @@ from pyre_extensions import none_throws, override
 
 
 @final
+# pyrefly: ignore [bad-class-definition]
 class RegressionAnalysis(Analysis):
     r"""
     Analysis for detecting the regressing arm, metric pairs across all trials with data.
@@ -47,6 +47,7 @@ class RegressionAnalysis(Analysis):
         self.prob_threshold = prob_threshold
 
     @override
+    # pyrefly: ignore [bad-override]
     def compute(
         self,
         experiment: Experiment | None,

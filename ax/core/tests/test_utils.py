@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -64,7 +63,9 @@ class UtilsTest(TestCase):
         self.batch_trial = self.experiment_2.new_batch_trial(GeneratorRun([self.arm]))
         self.batch_trial.add_status_quo_arm(weight=1)
         self.obs_feat = ObservationFeatures.from_arm(
-            arm=self.trial.arm, trial_index=self.trial.index
+            # pyrefly: ignore [bad-argument-type]
+            arm=self.trial.arm,
+            trial_index=self.trial.index,
         )
         self.hss_arm = Arm({"model": "XGBoost", "num_boost_rounds": 12})
         self.hss_exp = get_hierarchical_search_space_experiment()
@@ -85,6 +86,7 @@ class UtilsTest(TestCase):
         self.hss_cand_metadata = self.hss_trial._get_candidate_metadata(
             arm_name=self.hss_arm.name
         )
+        # pyrefly: ignore [missing-attribute]
         self.hss_full_parameterization = self.hss_cand_metadata.get(
             Keys.FULL_PARAMETERIZATION
         ).copy()
@@ -129,6 +131,7 @@ class UtilsTest(TestCase):
             self.experiment,
             "lookup_data",
             return_value=raw_evaluations_to_data(
+                # pyrefly: ignore [missing-attribute]
                 {self.trial.arm.name: {"m2": (1, 0)}},
                 trial_index=self.trial.index,
                 metric_name_to_signature={"m2": "m2"},
@@ -150,6 +153,7 @@ class UtilsTest(TestCase):
             self.experiment,
             "lookup_data",
             return_value=raw_evaluations_to_data(
+                # pyrefly: ignore [missing-attribute]
                 {self.trial.arm.name: {"m2": (1, 0)}},
                 trial_index=self.trial.index,
                 metric_name_to_signature={"m2": "m2"},
@@ -174,6 +178,7 @@ class UtilsTest(TestCase):
             self.experiment,
             "lookup_data",
             return_value=raw_evaluations_to_data(
+                # pyrefly: ignore [missing-attribute]
                 {self.trial.arm.name: {"m2": (1, 0)}},
                 trial_index=self.trial.index,
                 metric_name_to_signature={"m2": "m2"},
@@ -382,6 +387,7 @@ class UtilsTest(TestCase):
             self.experiment,
             "lookup_data",
             return_value=raw_evaluations_to_data(
+                # pyrefly: ignore [missing-attribute]
                 {self.trial.arm.name: {"m2": (1, 0)}},
                 trial_index=self.trial.index,
                 metric_name_to_signature={"m2": "m2"},
@@ -393,16 +399,19 @@ class UtilsTest(TestCase):
             )
 
         # Make sure that trial_index is set correctly
+        # pyrefly: ignore [bad-argument-type]
         other_obs_feat = ObservationFeatures.from_arm(arm=self.trial.arm, trial_index=1)
         other_trial = self.experiment.new_trial(GeneratorRun([self.arm]))
         other_trial.mark_running(no_runner_required=True)
 
         trial_0_data = raw_evaluations_to_data(
+            # pyrefly: ignore [missing-attribute]
             {self.trial.arm.name: {"m2": (1, 0)}},
             trial_index=self.trial.index,
             metric_name_to_signature={"m2": "m2"},
         )
         trial_1_data = raw_evaluations_to_data(
+            # pyrefly: ignore [missing-attribute]
             {other_trial.arm.name: {"m2": (1, 0), "tracking": (1, 0)}},
             trial_index=other_trial.index,
             metric_name_to_signature={"m2": "m2", "tracking": "tracking"},
@@ -482,6 +491,7 @@ class UtilsTest(TestCase):
             self.hss_exp,
             "lookup_data",
             return_value=raw_evaluations_to_data(
+                # pyrefly: ignore [missing-attribute]
                 {self.hss_trial.arm.name: {"m2": (1, 0)}},
                 trial_index=self.hss_trial.index,
                 metric_name_to_signature={"m2": "m2"},
@@ -519,6 +529,7 @@ class UtilsTest(TestCase):
         # Status quo of this experiment is out-of-design, so it shouldn't be
         # among the pending points.
         sq_obs_feat = ObservationFeatures.from_arm(
+            # pyrefly: ignore [bad-argument-type]
             self.batch_trial.arms_by_name.get("status_quo"),
             trial_index=self.batch_trial.index,
         )

@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -133,6 +132,7 @@ class TrialAsTask(Transform):
                 del self.trial_level_map[p_name]
                 continue
             if "target_trial" in self.config:
+                # pyrefly: ignore [bad-argument-type]
                 target_trial = int(self.config["target_trial"])
             else:
                 target_trial = none_throws(

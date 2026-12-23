@@ -5,13 +5,18 @@
 
 # pyre-strict
 
+import json
+import math
 import random
+import tempfile
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
 import numpy as np
 import pandas as pd
+from ax.adapter.adapter_utils import extract_outcome_constraints
 from ax.analysis.analysis import NOT_APPLICABLE_STATE_SUBTITLE
 from ax.analysis.plotly.parallel_coordinates import ParallelCoordinatesPlot
 from ax.api.client import Client
@@ -39,6 +44,7 @@ from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.search_space import SearchSpace
 from ax.core.trial import Trial
 from ax.core.trial_status import TrialStatus
+from ax.core.types import TBounds
 from ax.core.utils import compute_metric_availability, MetricAvailability
 from ax.early_stopping.strategies import PercentileEarlyStoppingStrategy
 from ax.exceptions.core import UnsupportedError
@@ -1038,6 +1044,39 @@ class TestClient(TestCase):
             ),
         )
 
+    def test_run_trials_without_configured_metrics(self) -> None:
+        client = Client()
+
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x1", parameter_type="float", bounds=(-1, 1)),
+            ],
+            name="foo",
+        )
+        client.configure_optimization(objective="foo", outcome_constraints=["bar >= 0"])
+        client.configure_runner(runner=DummyRunner())
+
+        with self.assertRaisesRegex(
+            UnsupportedError, "do not implement fetching logic"
+        ) as cm:
+            client.run_trials(max_trials=2)
+        self.assertIn("'foo'", str(cm.exception))
+        self.assertIn("'bar'", str(cm.exception))
+        self.assertEqual(len(client._experiment.trials), 0)
+
+        client.configure_metrics(metrics=[DummyMetric(name="foo")])
+        with self.assertRaisesRegex(
+            UnsupportedError, "Metrics {'bar'} do not implement fetching logic"
+        ):
+            client.run_trials(max_trials=2)
+        self.assertEqual(len(client._experiment.trials), 0)
+
+        client.configure_metrics(metrics=[DummyMetric(name="bar")])
+        client.run_trials(max_trials=2)
+        self.assertEqual(
+            len(client._experiment.trials_by_status[TrialStatus.COMPLETED]), 2
+        )
+
     def test_get_next_trials_then_run_trials(self) -> None:
         client = Client()
 
@@ -1556,6 +1595,41 @@ class TestClient(TestCase):
             str(client._generation_strategy), str(other_client._generation_strategy)
         )
 
+    def test_json_file_storage_serializes_non_finite_floats(self) -> None:
+        client = Client()
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x1", parameter_type="float", bounds=(-1, 1))
+            ],
+            name="foo",
+        )
+        client._experiment._properties["map_key_infos"] = [
+            {"key": "step", "default_value": np.float64(float("nan"))}
+        ]
+        client._experiment._properties["inf_property"] = float("inf")
+        client._experiment._properties["negative_inf_property"] = float("-inf")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            filepath = Path(tmpdir) / "ax_client_snapshot.json"
+            client.save_to_json_file(filepath=str(filepath))
+            serialized = filepath.read_text()
+            json.loads(
+                serialized,
+                parse_constant=lambda constant: self.fail(
+                    f"Invalid JSON constant found: {constant}"
+                ),
+            )
+            self.assertNotIn("NaN", serialized)
+            self.assertNotIn("Infinity", serialized)
+            self.assertNotIn("-Infinity", serialized)
+
+            other_client = Client.load_from_json_file(filepath=str(filepath))
+
+        properties = other_client._experiment._properties
+        self.assertTrue(math.isnan(properties["map_key_infos"][0]["default_value"]))
+        self.assertEqual(properties["inf_property"], float("inf"))
+        self.assertEqual(properties["negative_inf_property"], float("-inf"))
+
     def test_sql_storage(self) -> None:
         init_test_engine_and_session_factory(force_init=True)
         client = Client(storage_config=StorageConfig())
@@ -1690,6 +1764,31 @@ class TestClient(TestCase):
             client._generation_strategy._nodes[2]
             .generator_specs[0]
             .generator_kwargs["acquisition_options"]["prune_irrelevant_parameters"]
+        )
+
+    def test_configure_generation_strategy_with_fit_tracking_metrics(self) -> None:
+        client = Client()
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x1", parameter_type="float", bounds=(-1, 1)),
+            ],
+            name="foo",
+        )
+        client.configure_optimization(objective="foo")
+
+        # Default is to fit tracking metrics.
+        client.configure_generation_strategy()
+        self.assertTrue(
+            client._generation_strategy._nodes[2]
+            .generator_specs[0]
+            .generator_kwargs["fit_tracking_metrics"]
+        )
+        # The option flows through to the MBM node's generator kwargs.
+        client.configure_generation_strategy(fit_tracking_metrics=False)
+        self.assertFalse(
+            client._generation_strategy._nodes[2]
+            .generator_specs[0]
+            .generator_kwargs["fit_tracking_metrics"]
         )
 
     def test_configure_experiment_with_derived_parameter(self) -> None:
@@ -1891,6 +1990,56 @@ class TestClient(TestCase):
         self.assertIn("param2", summary_df.columns)
         self.assertIn("param_sum", summary_df.columns)
         self.assertEqual(len(summary_df), 3)
+
+    @mock_botorch_optimize
+    def test_expression_outcome_constraint_generation(self) -> None:
+        """Keep a multi-metric constraint intact through Client's transform chain."""
+        client = Client()
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x", parameter_type="float", bounds=(0, 1))
+            ]
+        )
+        client.configure_optimization(
+            objective="obj", outcome_constraints=["a + 2 * b <= 1.0"]
+        )
+        client.configure_generation_strategy(
+            initialization_budget=3, initialization_random_seed=123
+        )
+        x_values = []
+        for _ in range(3):
+            for index, parameters in client.get_next_trials(max_trials=1).items():
+                x = assert_is_instance(parameters["x"], float)
+                x_values.append(x)
+                client.complete_trial(
+                    trial_index=index, raw_data={"obj": x, "a": x, "b": 1 - x}
+                )
+        captured: list[tuple[list[str], TBounds]] = []
+
+        def capture_constraints(
+            outcome_constraints: list[OutcomeConstraint], outcomes: list[str]
+        ) -> TBounds:
+            result = extract_outcome_constraints(
+                outcome_constraints=outcome_constraints, outcomes=outcomes
+            )
+            captured.append((outcomes, result))
+            return result
+
+        with mock.patch(
+            "ax.adapter.torch.extract_outcome_constraints",
+            side_effect=capture_constraints,
+        ):
+            self.assertEqual(len(client.get_next_trials(max_trials=1)), 1)
+        self.assertGreater(len(captured), 0)
+        outcomes, constraints = captured[-1]
+        A, b = none_throws(constraints)
+        metrics = client._experiment.metrics
+        std = np.std(x_values, ddof=1)
+        expected = np.zeros((1, len(outcomes)))
+        expected[0, outcomes.index(metrics["a"].signature)] = std
+        expected[0, outcomes.index(metrics["b"].signature)] = 2 * std
+        np.testing.assert_allclose(A, expected)
+        np.testing.assert_allclose(b, [[np.mean(x_values) - 1]])
 
     @mock_botorch_optimize
     def test_scalarized_single_objective_optimization(self) -> None:

@@ -71,7 +71,10 @@ from botorch.optim.optimize import (
     optimize_acqf_discrete,
     optimize_acqf_mixed,
 )
-from botorch.optim.optimize_mixed import optimize_acqf_mixed_alternating
+from botorch.optim.optimize_mixed import (
+    MAX_CHOICES_ENUMERATE,
+    optimize_acqf_mixed_alternating,
+)
 from botorch.utils.constraints import get_outcome_constraint_transforms
 from botorch.utils.datasets import SupervisedDataset
 from botorch.utils.testing import MockPosterior, skip_if_import_error
@@ -105,6 +108,7 @@ class DummyAcquisitionFunction(AcquisitionFunction):
         return torch.atleast_1d(res)
 
 
+# pyrefly: ignore [inconsistent-inheritance]
 class DummyOneShotAcquisitionFunction(DummyAcquisitionFunction, qKnowledgeGradient):
     def evaluate(self, X: Tensor, **kwargs: Any) -> Tensor:
         return X.sum(dim=-1)
@@ -363,9 +367,11 @@ class AcquisitionTest(TestCase):
                 acquisition.optimize(
                     n=n,
                     search_space_digest=self.search_space_digest,
+                    # pyrefly: ignore [bad-argument-type]
                     inequality_constraints=self.inequality_constraints,
                     fixed_features=self.fixed_features,
                     rounding_func=self.rounding_func,
+                    # pyrefly: ignore [bad-argument-type]
                     optimizer_options=self.optimizer_options,
                 )
             mock_optimizer_argparse.assert_called_once_with(
@@ -820,9 +826,11 @@ class AcquisitionTest(TestCase):
             acquisition.optimize(
                 n=3,
                 search_space_digest=ssd,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 fixed_features=None,
                 rounding_func=self.rounding_func,
+                # pyrefly: ignore [bad-argument-type]
                 optimizer_options=self.optimizer_options,
             )
             mock_optimizer_argparse.assert_called_once_with(
@@ -848,13 +856,18 @@ class AcquisitionTest(TestCase):
             self.assertEqual(kwargs["acq_function"], acquisition.acqf)
             self.assertEqual(kwargs["q"], 3)
             self.assertEqual(
-                kwargs["inequality_constraints"], self.inequality_constraints
+                kwargs["inequality_constraints"],
+                self.inequality_constraints,
             )
             self.assertEqual(
-                kwargs["num_restarts"], self.optimizer_options["num_restarts"]
+                kwargs["num_restarts"],
+                # pyrefly: ignore [bad-index]
+                self.optimizer_options["num_restarts"],
             )
             self.assertEqual(
-                kwargs["raw_samples"], self.optimizer_options["raw_samples"]
+                kwargs["raw_samples"],
+                # pyrefly: ignore [bad-index]
+                self.optimizer_options["raw_samples"],
             )
             self.assertTrue(
                 all(
@@ -872,6 +885,73 @@ class AcquisitionTest(TestCase):
                     for x in kwargs["X_avoid"]
                 )
             )
+
+    def test_optimize_acqf_discrete_local_search_fixed_feature_order(
+        self,
+    ) -> None:
+        # Regression for facebook/Ax#5254: when a continuous feature (index 0)
+        # is fixed and higher indices are discrete, local search must receive
+        # discrete_choices ordered by feature index, not dict insertion order.
+        discrete_choices = {
+            1: np.linspace(75.0, 150.0, 76).tolist(),
+            2: np.linspace(-150.0, -75.0, 76).tolist(),
+            3: np.linspace(0.0, 0.1, 11).tolist(),
+        }
+        # Product of cardinalities (after fixing index 0) exceeds
+        # MAX_CHOICES_ENUMERATE so local search is selected.
+        self.assertGreater(
+            np.prod([len(c) for c in discrete_choices.values()]),
+            MAX_CHOICES_ENUMERATE,
+        )
+        ssd = SearchSpaceDigest(
+            feature_names=["p1", "p2", "p3", "p4"],
+            bounds=[(-1.0, 0.0), (75.0, 150.0), (-150.0, -75.0), (0.0, 0.1)],
+            ordinal_features=[1, 2, 3],
+            discrete_choices=discrete_choices,
+        )
+        fixed_features = {0: 0.0}
+        # Candidate columns must match feature order [p1, p2, p3, p4].
+        valid_candidates = torch.tensor(
+            [[0.0, 130.0, -120.0, 0.05]],
+            dtype=torch.double,
+        )
+        acquisition = self.get_acquisition_function()
+        with mock.patch(
+            f"{ACQUISITION_PATH}.optimize_acqf_discrete_local_search",
+            return_value=(valid_candidates, torch.rand(1)),
+        ) as mock_local_search:
+            acquisition.optimize(
+                n=1,
+                search_space_digest=ssd,
+                inequality_constraints=None,
+                fixed_features=fixed_features,
+                rounding_func=self.rounding_func,
+                # pyrefly: ignore [bad-argument-type]
+                optimizer_options=self.optimizer_options,
+            )
+            mock_local_search.assert_called_once()
+            passed_choices = mock_local_search.call_args.kwargs["discrete_choices"]
+            self.assertEqual(len(passed_choices), 4)
+            # Index 0 is the fixed continuous feature; others match discrete_choices.
+            self.assertTrue(
+                torch.equal(
+                    passed_choices[0],
+                    torch.tensor(
+                        [0.0], device=acquisition.device, dtype=acquisition.dtype
+                    ),
+                )
+            )
+            for i in (1, 2, 3):
+                self.assertTrue(
+                    torch.allclose(
+                        passed_choices[i],
+                        torch.tensor(
+                            discrete_choices[i],
+                            device=acquisition.device,
+                            dtype=acquisition.dtype,
+                        ),
+                    )
+                )
 
     def test_optimize_acqf_discrete_too_many_choices(self) -> None:
         # Check that mixed optimizer is used when there are too many choices.
@@ -974,9 +1054,11 @@ class AcquisitionTest(TestCase):
                 acquisition.optimize(
                     n=3,
                     search_space_digest=ssd,
+                    # pyrefly: ignore [bad-argument-type]
                     inequality_constraints=self.inequality_constraints,
                     fixed_features=None,
                     rounding_func=self.rounding_func,
+                    # pyrefly: ignore [bad-argument-type]
                     optimizer_options=self.optimizer_options,
                 )
             mock_optimizer_argparse.assert_called_once_with(
@@ -1000,9 +1082,11 @@ class AcquisitionTest(TestCase):
             acquisition.optimize(
                 n=3,
                 search_space_digest=ssd,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 fixed_features=None,
                 rounding_func=self.rounding_func,
+                # pyrefly: ignore [bad-argument-type]
                 optimizer_options=self.optimizer_options,
             )
         mock_optimize_acqf_mixed.assert_called_with(
@@ -1043,6 +1127,7 @@ class AcquisitionTest(TestCase):
             acquisition.optimize(
                 n=3,
                 search_space_digest=ssd,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 fixed_features={0: 0.5},
                 rounding_func=self.rounding_func,
@@ -1087,6 +1172,7 @@ class AcquisitionTest(TestCase):
             candidates, acqf_values, arm_weights = acquisition.optimize(
                 n=3,
                 search_space_digest=ssd_categorical,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 fixed_features={0: 0.5},
                 rounding_func=self.rounding_func,
@@ -1154,11 +1240,13 @@ class AcquisitionTest(TestCase):
             f"{ACQUISITION_PATH}.optimize_acqf_mixed_alternating",
             wraps=optimize_acqf_mixed_alternating,
         ) as mock_alternating:
+            # pyrefly: ignore [bad-argument-type]
             acquisition.optimize(**dict_args)
         mock_alternating.assert_called()
 
         # Now that we have made sure alternating minimization is called, call the
         # optimizer for real.
+        # pyrefly: ignore [bad-argument-type]
         candidates, _, _ = acquisition.optimize(**dict_args)
         self.assertTrue((candidates[:, 1] == 0).all())
 
@@ -1182,7 +1270,7 @@ class AcquisitionTest(TestCase):
         mock_evaluate.assert_called_with(X=self.X)
 
     @mock_botorch_optimize
-    @mock.patch(  # pyre-ignore
+    @mock.patch(
         "ax.generators.torch.botorch_moo_utils._check_posterior_type",
         wraps=lambda y: y,
     )
@@ -1494,7 +1582,6 @@ class AcquisitionTest(TestCase):
         # inputs. After subsetting (weights=[1,1,0], constraint on m3),
         # all 3 outputs are kept.
         Y_test = torch.tensor([[1.0, 2.0, 0.3]], **self.tkwargs)
-        # pyre-ignore[6]: _constraints is typed as Union[Tensor, Module].
         constraints = acquisition.acqf._constraints
         # Constraint 0 (outcome constraint): m3 <= 0.5 → Y[2] - 0.5
         # = 0.3 - 0.5 = -0.2 (feasible)
@@ -1557,7 +1644,6 @@ class AcquisitionTest(TestCase):
         # Verify constraint values: model is subsetted to 2 outputs (m1, m2)
         # since there are no outcome constraints referencing m3.
         Y_test_2d = torch.tensor([[1.0, 2.0]], **self.tkwargs)
-        # pyre-ignore[6]: _constraints is typed as Union[Tensor, Module].
         constraints_no_oc = acquisition_no_oc.acqf._constraints
         # Threshold for m1 (maximize): -Y[0] + 0.5 = -1.0 + 0.5 = -0.5
         # pyre-ignore[29]: _constraints elements are callables at runtime.
@@ -2311,9 +2397,11 @@ class AcquisitionTest(TestCase):
             acquisition.optimize(
                 n=n,
                 search_space_digest=self.search_space_digest,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 fixed_features=self.fixed_features,
                 rounding_func=self.rounding_func,
+                # pyrefly: ignore [bad-argument-type]
                 optimizer_options=self.optimizer_options,
             )
             mock_prune_irrelevant_parameters.assert_not_called()
@@ -2392,10 +2480,12 @@ class AcquisitionTest(TestCase):
             acquisition.optimize(
                 n=n,
                 search_space_digest=self.search_space_digest,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 equality_constraints=equality_constraints,
                 fixed_features=self.fixed_features,
                 rounding_func=self.rounding_func,
+                # pyrefly: ignore [bad-argument-type]
                 optimizer_options=self.optimizer_options,
             )
         mock_optimize_acqf.assert_called_with(
@@ -2445,10 +2535,12 @@ class AcquisitionTest(TestCase):
             acquisition.optimize(
                 n=3,
                 search_space_digest=ssd,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 equality_constraints=equality_constraints,
                 fixed_features=None,
                 rounding_func=self.rounding_func,
+                # pyrefly: ignore [bad-argument-type]
                 optimizer_options=self.optimizer_options,
             )
         mock_optimize_acqf_mixed.assert_called_with(
@@ -2494,6 +2586,7 @@ class AcquisitionTest(TestCase):
             acquisition.optimize(
                 n=3,
                 search_space_digest=ssd,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 equality_constraints=equality_constraints,
                 fixed_features={0: 0.5},
@@ -2591,6 +2684,9 @@ class MultiAcquisitionTest(AcquisitionTest):
     def test_optimize_acqf_discrete_local_search(self) -> None:
         pass
 
+    def test_optimize_acqf_discrete_local_search_fixed_feature_order(self) -> None:
+        pass
+
     def test_optimize_acqf_discrete_too_many_choices(self) -> None:
         pass
 
@@ -2675,6 +2771,7 @@ class MultiAcquisitionTest(AcquisitionTest):
         self.assertEqual(self.mock_input_constructor.call_count, 2)
         for call, (_, botorch_acqf_options) in zip(
             self.mock_input_constructor.call_args_list,
+            # pyrefly: ignore [bad-argument-type]
             self.botorch_acqf_classes_with_options,
         ):
             ckwargs = call.kwargs
@@ -2728,6 +2825,7 @@ class MultiAcquisitionTest(AcquisitionTest):
             acquisition.optimize(
                 n=n,
                 search_space_digest=self.search_space_digest,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 fixed_features=self.fixed_features,
                 rounding_func=self.rounding_func,
@@ -2793,6 +2891,7 @@ class MultiAcquisitionTest(AcquisitionTest):
         candidates, _, _ = acquisition.optimize(
             n=n,
             search_space_digest=discrete_search_space_digest,
+            # pyrefly: ignore [bad-argument-type]
             inequality_constraints=self.inequality_constraints,
             fixed_features=self.fixed_features,
             rounding_func=rounding_func,
@@ -2850,6 +2949,7 @@ class MultiAcquisitionTest(AcquisitionTest):
             acquisition.optimize(
                 n=3,
                 search_space_digest=self.search_space_digest,
+                # pyrefly: ignore [bad-argument-type]
                 inequality_constraints=self.inequality_constraints,
                 equality_constraints=equality_constraints,
                 fixed_features=self.fixed_features,

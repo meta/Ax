@@ -5,6 +5,8 @@
 
 # pyre-strict
 
+from __future__ import annotations
+
 import logging
 import os
 import re
@@ -19,6 +21,8 @@ from unittest.mock import call, Mock, patch
 import pandas as pd
 from ax.adapter.cross_validation import compute_model_fit_metrics_from_adapter
 from ax.adapter.registry import Generators, MBM_MTGP_trans
+from ax.api.utils.generation_strategy_dispatch import choose_generation_strategy
+from ax.api.utils.structs import GenerationStrategyDispatchStruct
 from ax.core.arm import Arm
 from ax.core.base_trial import BaseTrial, TrialStatus
 from ax.core.batch_trial import BatchTrial
@@ -26,7 +30,8 @@ from ax.core.data import Data, MAP_KEY
 from ax.core.experiment import Experiment
 from ax.core.experiment_status import ExperimentStatus
 from ax.core.generator_run import GeneratorRun
-from ax.core.metric import Metric
+from ax.core.map_metric import MapMetric
+from ax.core.metric import Metric, MetricFetchE
 from ax.core.multi_type_experiment import MultiTypeExperiment
 from ax.core.objective import Objective
 from ax.core.observation import ObservationFeatures
@@ -38,14 +43,8 @@ from ax.core.utils import (
     get_pending_observation_features_based_on_trial_status,
 )
 from ax.early_stopping.strategies import BaseEarlyStoppingStrategy
-from ax.exceptions.core import (
-    AxError,
-    OptimizationComplete,
-    UnsupportedError,
-    UserInputError,
-)
+from ax.exceptions.core import OptimizationComplete, UnsupportedError, UserInputError
 from ax.exceptions.generation_strategy import AxGenerationException
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.generation_strategy.generation_strategy import (
     GenerationNode,
     GenerationStep,
@@ -97,6 +96,7 @@ from ax.storage.sqa_store.structs import DBSettings
 from ax.storage.sqa_store.with_db_settings_base import WithDBSettingsBase
 from ax.utils.common.constants import Keys
 from ax.utils.common.logger import AX_ROOT_LOGGER_NAME
+from ax.utils.common.result import Err
 from ax.utils.common.testutils import TestCase
 from ax.utils.common.timeutils import current_timestamp_in_millis
 from ax.utils.testing.core_stubs import (
@@ -131,9 +131,10 @@ class TestAxOrchestrator(TestCase):
     # TODO[@mgarrard]: Change this to `str(GenerationStrategy.__module__)`
     # once we are no longer splitting which `GS.gen` to call into based on
     # `Trial` vs. `BatchTrial`
-    PENDING_FEATURES_EXTRACTOR: tuple[  # pyre-ignore[8]
+    PENDING_FEATURES_EXTRACTOR: tuple[
         str,
         Callable[
+            # pyrefly: ignore [invalid-argument]
             [...],
             dict[str, list[ObservationFeatures]] | None,
         ],
@@ -142,9 +143,10 @@ class TestAxOrchestrator(TestCase):
         + "get_pending_observation_features_based_on_trial_status",
         get_pending_observation_features_based_on_trial_status,
     )
-    PENDING_FEATURES_BATCH_EXTRACTOR: tuple[  # pyre-ignore[8]
+    PENDING_FEATURES_BATCH_EXTRACTOR: tuple[
         str,
         Callable[
+            # pyrefly: ignore [invalid-argument]
             [...],
             dict[str, list[ObservationFeatures]] | None,
         ],
@@ -153,42 +155,6 @@ class TestAxOrchestrator(TestCase):
         extract_pending_observations,
     )
     ALWAYS_USE_DB = False
-    # After D80128678, choose_generation_strategy_legacy returns node-based GS.
-    EXPECTED_orchestrator_REPR: str = (
-        "Orchestrator(experiment=Experiment(branin_test_experiment), "
-        "generation_strategy=GenerationStrategy("
-        "name='GenerationStep_0_Sobol+GenerationStep_1_BoTorch', "
-        "nodes=[GenerationNode(name='GenerationStep_0_Sobol', "
-        "generator_specs=[GeneratorSpec(generator_enum=Sobol, "
-        "generator_key_override=None)], "
-        "transition_criteria="
-        "[MinTrials(transition_to='GenerationStep_1_BoTorch'), "
-        "MinTrials(transition_to='GenerationStep_1_BoTorch')], "
-        "suggested_experiment_status=ExperimentStatus.INITIALIZATION, "
-        "pausing_criteria="
-        "[MaxTrialsAwaitingData(threshold=5)]), "
-        "GenerationNode(name='GenerationStep_1_BoTorch', "
-        "generator_specs=[GeneratorSpec(generator_enum=BoTorch, "
-        "generator_key_override=None)], "
-        "transition_criteria=None, "
-        "suggested_experiment_status=ExperimentStatus.OPTIMIZATION, "
-        "pausing_criteria="
-        "[MaxGenerationParallelism(threshold=3)])]), "
-        "options=OrchestratorOptions(max_pending_trials=10, "
-        "trial_type=<TrialType.TRIAL: 0>, batch_size=None, "
-        "total_trials=0, tolerated_trial_failure_rate=0.2, "
-        "min_failed_trials_for_failure_rate_check=5, log_filepath=None, "
-        "logging_level=20, ttl_seconds_for_trials=None, init_seconds_between_"
-        "polls=10, min_seconds_before_poll=1.0, seconds_between_polls_backoff_"
-        "factor=1.5, run_trials_in_batches=False, "
-        "debug_log_run_metadata=False, early_stopping_strategy=None, "
-        "global_stopping_strategy=None, suppress_storage_errors_after_"
-        "retries=False, wait_for_running_trials=True, fetch_kwargs={}, "
-        "validate_metrics=True, status_quo_weight=0.0, "
-        "enforce_immutable_search_space_and_opt_config=True, "
-        "mt_experiment_trial_type=None, "
-        "terminate_if_status_quo_infeasible=False))"
-    )
 
     def setUp(self) -> None:
         super().setUp()
@@ -209,8 +175,8 @@ class TestAxOrchestrator(TestCase):
             ),
             name="branin_experiment_no_impl_runner_or_metrics",
         )
-        self.sobol_MBM_GS = choose_generation_strategy_legacy(
-            search_space=get_branin_search_space()
+        self.sobol_MBM_GS = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
         )
         self.two_sobol_steps_GS = GenerationStrategy(  # Contrived GS to ensure
             nodes=[  # that `DataRequiredError` is property handled in orchestrator.
@@ -345,6 +311,7 @@ class TestAxOrchestrator(TestCase):
         ):
             Orchestrator(
                 experiment=self.branin_experiment_no_impl_runner_or_metrics,
+                # pyrefly: ignore [bad-argument-type]
                 generation_strategy=generation_strategy,
                 options=OrchestratorOptions(
                     total_trials=10, **self.orchestrator_options_kwargs
@@ -359,7 +326,27 @@ class TestAxOrchestrator(TestCase):
         ):
             Orchestrator(
                 experiment=self.branin_experiment_no_impl_runner_or_metrics,
+                # pyrefly: ignore [bad-argument-type]
                 generation_strategy=generation_strategy,
+                options=OrchestratorOptions(
+                    total_trials=10, **self.orchestrator_options_kwargs
+                ),
+                db_settings=self.db_settings_if_always_needed,
+            )
+
+    def test_init_with_base_map_metric_with_runner(self) -> None:
+        # `Client.configure_optimization` registers base `MapMetric`-s, which
+        # stay on the experiment until `Client.configure_metrics` replaces them.
+        experiment = self.branin_experiment_no_impl_runner_or_metrics
+        experiment.runner = self.runner
+        experiment.update_metric(MapMetric(name="branin"))
+        with self.assertRaisesRegex(
+            UnsupportedError,
+            ".*Metrics {'branin'} do not implement fetching logic.",
+        ):
+            Orchestrator(
+                experiment=experiment,
+                generation_strategy=self.sobol_MBM_GS,
                 options=OrchestratorOptions(
                     total_trials=10, **self.orchestrator_options_kwargs
                 ),
@@ -387,6 +374,7 @@ class TestAxOrchestrator(TestCase):
         self.assertIsNone(orchestrator._latest_optimization_start_timestamp)
         orchestrator.run_all_trials()  # Runs no trials since total trials is 0.
         # `_latest_optimization_start_timestamp` should be set now.
+        # pyrefly: ignore [no-matching-overload]
         self.assertLessEqual(
             orchestrator._latest_optimization_start_timestamp,
             # pyre-fixme[6]: For 2nd param expected `SupportsDunderGT[Variable[_T]]`
@@ -410,7 +398,8 @@ class TestAxOrchestrator(TestCase):
         self.maxDiff = None
         self.assertEqual(
             f"{orchestrator}",
-            self.EXPECTED_orchestrator_REPR,
+            f"Orchestrator(experiment={self.branin_experiment}, "
+            f"generation_strategy={branin_gs}, options={orchestrator.options})",
         )
 
     def test_validate_early_stopping_strategy(self) -> None:
@@ -509,9 +498,8 @@ class TestAxOrchestrator(TestCase):
             ),
             db_settings=self.db_settings_if_always_needed,
         )
-        trials_info = {"n_completed": 0}
+        trials_info: dict[str, int] = {"n_completed": 0}
 
-        # pyre-fixme[53]: Captured variable `trials_info` is not annotated.
         def write_n_trials(orchestrator: Orchestrator) -> None:
             trials_info["n_completed"] = len(orchestrator.experiment.trials)
 
@@ -551,9 +539,8 @@ class TestAxOrchestrator(TestCase):
         self.base_run_n_trials(None)
 
     def test_run_n_trials_callback(self) -> None:
-        test_obj = [0, 0]
+        test_obj: list[int | str | None] = [0, 0]
 
-        # pyre-fixme[53]: Captured variable `test_obj` is not annotated.
         def _callback(orchestrator: Orchestrator) -> None:
             test_obj[0] = orchestrator._latest_optimization_start_timestamp
             test_obj[1] = "apple"
@@ -588,6 +575,7 @@ class TestAxOrchestrator(TestCase):
             experiment=self.branin_experiment,  # Has runner and metrics.
             generation_strategy=gs,
             options=OrchestratorOptions(
+                # pyrefly: ignore [bad-argument-type]
                 init_seconds_between_polls=0.1,  # Short between polls so test is fast.
                 wait_for_running_trials=False,
                 enforce_immutable_search_space_and_opt_config=False,
@@ -1008,6 +996,36 @@ class TestAxOrchestrator(TestCase):
         with self.assertRaises(FailureRateExceededError):
             orchestrator.run_all_trials()
         self.assertEqual(len(orchestrator.experiment.trials), 2)
+
+    def test_failure_rate_error_uses_trigger_counts_for_incomplete_data(self) -> None:
+        orchestrator = Orchestrator(
+            experiment=self.branin_experiment,
+            generation_strategy=self.sobol_GS_no_parallelism,
+            options=OrchestratorOptions(
+                tolerated_trial_failure_rate=0.2,
+                **self.orchestrator_options_kwargs,
+            ),
+            db_settings=self.db_settings_if_always_needed,
+        )
+        trial = self.branin_experiment.new_trial()
+        trial.mark_running(no_runner_required=True).mark_completed()
+
+        with self.assertRaisesRegex(
+            FailureRateExceededError,
+            "at least 1 out of the first 1 trials",
+        ):
+            orchestrator.error_if_failure_rate_exceeded(force_check=True)
+
+        later_trial = self.branin_experiment.new_trial()
+        later_trial.mark_running(no_runner_required=True).mark_completed()
+        with self.assertRaisesRegex(
+            FailureRateExceededError,
+            "at least 1 out of the first 1 trials",
+        ):
+            orchestrator.error_if_failure_rate_exceeded(force_check=True)
+
+        self.assertEqual(trial.status, TrialStatus.COMPLETED)
+        self.assertEqual(later_trial.status, TrialStatus.COMPLETED)
 
     def test_sqa_storage_without_experiment_name(self) -> None:
         init_test_engine_and_session_factory(force_init=True)
@@ -1665,6 +1683,7 @@ class TestAxOrchestrator(TestCase):
         )
         if status_quo_weight > 0:
             self.assertEqual(
+                # pyrefly: ignore [bad-index]
                 trial.arm_weights[self.branin_experiment.status_quo],
                 1.0,
             )
@@ -1905,10 +1924,11 @@ class TestAxOrchestrator(TestCase):
             )
         )
 
-    def test_fetch_and_process_trials_data_results_failed_objective_available_while_running(  # noqa
-        self,
-    ) -> None:
+    def test_fetch_error_for_running_metric_with_distinct_signature(self) -> None:
         gs = self.two_sobol_steps_GS
+        self.branin_timestamp_map_metric_experiment.metrics[
+            "branin_map"
+        ].signature_override = "branin_map_signature"
         with (
             patch(
                 f"{BraninTimestampMapMetric.__module__}.BraninTimestampMapMetric.f",
@@ -1940,6 +1960,12 @@ class TestAxOrchestrator(TestCase):
             self.assertTrue(
                 any("Waiting for completed trials" in msg for msg in lg.output)
             )
+            logs = "\n".join(lg.output)
+            self.assertIn(
+                "continuing after failing to fetch branin_map_signature and retrying",
+                logs,
+            )
+            self.assertNotIn("Failed to fetch branin_map_signature for trial 0", logs)
         self.assertEqual(
             orchestrator.experiment.trials[0].status, TrialStatus.COMPLETED
         )
@@ -1976,7 +2002,37 @@ class TestAxOrchestrator(TestCase):
                 orchestrator.experiment.trials[0].status, TrialStatus.COMPLETED
             )
 
-    def test_fetch_and_process_trials_data_results_failed_objective(self) -> None:
+    def test_fetch_and_process_trials_data_results_unregistered_metric(self) -> None:
+        orchestrator = Orchestrator(
+            experiment=self.branin_experiment,
+            generation_strategy=self.two_sobol_steps_GS,
+            options=OrchestratorOptions(**self.orchestrator_options_kwargs),
+            db_settings=self.db_settings_if_always_needed,
+        )
+        trial = self.branin_experiment.new_trial()
+        trial.mark_running(no_runner_required=True).mark_completed()
+        results = {
+            trial.index: {
+                "collection_member": Err(
+                    MetricFetchE(message="fetch failed", exception=None)
+                )
+            }
+        }
+
+        with patch.object(
+            self.branin_experiment,
+            "fetch_trials_data_results",
+            return_value=results,
+        ):
+            actual = orchestrator._fetch_and_process_trials_data_results(
+                trial_indices=[trial.index]
+            )
+
+        self.assertEqual(actual, results)
+        self.assertEqual(trial.status, TrialStatus.COMPLETED)
+        self.assertEqual(orchestrator._num_metric_fetch_e_encountered, 1)
+
+    def test_fetch_error_does_not_change_completed_trial_status(self) -> None:
         gs = self.two_sobol_steps_GS
         orchestrator = Orchestrator(
             experiment=self.branin_experiment,
@@ -1997,74 +2053,11 @@ class TestAxOrchestrator(TestCase):
             ),
             self.assertLogs(logger="ax.orchestration.orchestrator") as lg,
         ):
-            # This trial will fail
             with self.assertRaises(FailureRateExceededError):
                 orchestrator.run_n_trials(max_trials=1)
         self.assertTrue(
             any(
                 re.search(r"Failed to fetch (branin|m1) for trial 0", warning)
-                is not None
-                for warning in lg.output
-            )
-        )
-        self.assertTrue(
-            any(
-                re.search(
-                    r"Because (branin|m1) is an objective, marking trial 0 as "
-                    "TrialStatus.ABANDONED",
-                    warning,
-                )
-                is not None
-                for warning in lg.output
-            )
-        )
-        self.assertEqual(
-            orchestrator.experiment.trials[0].status, TrialStatus.ABANDONED
-        )
-
-    def test_fetch_and_process_trials_data_results_failed_objective_but_recoverable(
-        self,
-    ) -> None:
-        gs = self.two_sobol_steps_GS
-        orchestrator = Orchestrator(
-            experiment=self.branin_experiment,
-            generation_strategy=gs,
-            options=OrchestratorOptions(
-                enforce_immutable_search_space_and_opt_config=False,
-                **self.orchestrator_options_kwargs,
-            ),
-            db_settings=self.db_settings_if_always_needed,
-        )
-        BraninMetric.recoverable_exceptions = {AxError, TypeError}
-        # we're throwing a recoverable exception because UserInputError
-        # is a subclass of AxError
-        with (
-            patch(
-                f"{BraninMetric.__module__}.BraninMetric.f",
-                side_effect=UserInputError("yikes!"),
-            ),
-            patch(
-                f"{BraninMetric.__module__}.BraninMetric.is_available_while_running",
-                return_value=False,
-            ),
-            self.assertLogs(logger="ax.orchestration.orchestrator") as lg,
-        ):
-            orchestrator.run_n_trials(max_trials=1)
-        self.assertTrue(
-            any(
-                re.search(r"Failed to fetch (branin|m1) for trial 0", warning)
-                is not None
-                for warning in lg.output
-            ),
-            lg.output,
-        )
-        self.assertTrue(
-            any(
-                re.search(
-                    "MetricFetchE INFO: Continuing optimization even though "
-                    "MetricFetchE encountered",
-                    warning,
-                )
                 is not None
                 for warning in lg.output
             )
@@ -2072,57 +2065,7 @@ class TestAxOrchestrator(TestCase):
         self.assertEqual(
             orchestrator.experiment.trials[0].status, TrialStatus.COMPLETED
         )
-
-    def test_fetch_and_process_trials_data_results_failed_objective_not_recoverable(
-        self,
-    ) -> None:
-        gs = self.two_sobol_steps_GS
-        orchestrator = Orchestrator(
-            experiment=self.branin_experiment,
-            generation_strategy=gs,
-            options=OrchestratorOptions(
-                **self.orchestrator_options_kwargs,
-            ),
-            db_settings=self.db_settings_if_always_needed,
-        )
-        # we're throwing a unrecoverable exception because Exception is not subclass
-        # of either error type in recoverable_exceptions
-        BraninMetric.recoverable_exceptions = {AxError, TypeError}
-        with (
-            patch(
-                f"{BraninMetric.__module__}.BraninMetric.f",
-                side_effect=Exception("yikes!"),
-            ),
-            patch(
-                f"{BraninMetric.__module__}.BraninMetric.is_available_while_running",
-                return_value=False,
-            ),
-            self.assertLogs(logger="ax.orchestration.orchestrator") as lg,
-        ):
-            # This trial will fail
-            with self.assertRaises(FailureRateExceededError):
-                orchestrator.run_n_trials(max_trials=1)
-        self.assertTrue(
-            any(
-                re.search(r"Failed to fetch (branin|m1) for trial 0", warning)
-                is not None
-                for warning in lg.output
-            )
-        )
-        self.assertTrue(
-            any(
-                re.search(
-                    r"Because (branin|m1) is an objective, marking trial 0 as "
-                    "TrialStatus.ABANDONED",
-                    warning,
-                )
-                is not None
-                for warning in lg.output
-            )
-        )
-        self.assertEqual(
-            orchestrator.experiment.trials[0].status, TrialStatus.ABANDONED
-        )
+        self.assertEqual(orchestrator._num_trials_bad_due_to_err, 1)
 
     def test_should_consider_optimization_complete(self) -> None:
         # Tests non-GSS parts of the completion criterion.
@@ -2470,6 +2413,7 @@ class TestAxOrchestrator(TestCase):
             generation_strategy=gs,
             options=OrchestratorOptions(
                 total_trials=3,
+                # pyrefly: ignore [bad-argument-type]
                 init_seconds_between_polls=0.1,  # Short between polls so test is fast.
                 **self.orchestrator_options_kwargs,
             ),
@@ -2479,6 +2423,7 @@ class TestAxOrchestrator(TestCase):
         # for the MTGP step.
         with patch(
             "ax.adapter.random.RandomAdapter.gen",
+            # pyrefly: ignore [bad-argument-type]
             return_value=GeneratorRun(arms=[experiment.status_quo]),
         ):
             orchestrator.run_n_trials(max_trials=3)
@@ -2980,8 +2925,8 @@ class TestAxOrchestrator(TestCase):
             {
                 "Generation strategy": MessageOutput(
                     text=(
-                        "This optimization run uses a 'GenerationStep_0_Sobol+"
-                        "GenerationStep_1_BoTorch' generation strategy."
+                        "This optimization run uses a 'Sobol+MBM:fast' "
+                        "generation strategy."
                     ),
                     priority=10,
                 )
@@ -3048,45 +2993,28 @@ class TestAxOrchestrator(TestCase):
         ):
             orchestrator.run_n_trials(max_trials=1)
 
+        # Scalarized constraint formats with its full expression in the error.
+        experiment.add_tracking_metric(
+            BraninMetric(name="branin_c", param_names=["x1", "x2"], noise_sd=0.0)
+        )
+        none_throws(experiment.optimization_config).outcome_constraints = [
+            OutcomeConstraint(
+                expression="branin_e + branin_c >= 1000.0",
+                metric_name_to_signature={
+                    "branin_e": "branin_e",
+                    "branin_c": "branin_c",
+                },
+            )
+        ]
+        experiment.attach_data(experiment.fetch_data())
+        with self.assertRaisesRegex(
+            StatusQuoInfeasibleError,
+            r"branin_e \+ branin_c >= 1000\.0",
+        ):
+            orchestrator.run_n_trials(max_trials=1)
+
 
 class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
-    # After D80128678, choose_generation_strategy_legacy returns node-based GS.
-    EXPECTED_orchestrator_REPR: str = (
-        "Orchestrator(experiment=MultiTypeExperiment(branin_test_experiment), "
-        "generation_strategy=GenerationStrategy("
-        "name='GenerationStep_0_Sobol+GenerationStep_1_BoTorch', "
-        "nodes=[GenerationNode(name='GenerationStep_0_Sobol', "
-        "generator_specs=[GeneratorSpec(generator_enum=Sobol, "
-        "generator_key_override=None)], "
-        "transition_criteria="
-        "[MinTrials(transition_to='GenerationStep_1_BoTorch'), "
-        "MinTrials(transition_to='GenerationStep_1_BoTorch')], "
-        "suggested_experiment_status=ExperimentStatus.INITIALIZATION, "
-        "pausing_criteria="
-        "[MaxTrialsAwaitingData(threshold=5)]), "
-        "GenerationNode(name='GenerationStep_1_BoTorch', "
-        "generator_specs=[GeneratorSpec(generator_enum=BoTorch, "
-        "generator_key_override=None)], "
-        "transition_criteria=None, "
-        "suggested_experiment_status=ExperimentStatus.OPTIMIZATION, "
-        "pausing_criteria="
-        "[MaxGenerationParallelism(threshold=3)])]), "
-        "options=OrchestratorOptions(max_pending_trials=10, "
-        "trial_type=<TrialType.TRIAL: 0>, batch_size=None, "
-        "total_trials=0, tolerated_trial_failure_rate=0.2, "
-        "min_failed_trials_for_failure_rate_check=5, log_filepath=None, "
-        "logging_level=20, ttl_seconds_for_trials=None, init_seconds_between_"
-        "polls=10, min_seconds_before_poll=1.0, seconds_between_polls_backoff_"
-        "factor=1.5, run_trials_in_batches=False, "
-        "debug_log_run_metadata=False, early_stopping_strategy=None, "
-        "global_stopping_strategy=None, suppress_storage_errors_after_"
-        "retries=False, wait_for_running_trials=True, fetch_kwargs={}, "
-        "validate_metrics=True, status_quo_weight=0.0, "
-        "enforce_immutable_search_space_and_opt_config=True, "
-        "mt_experiment_trial_type='type1', "
-        "terminate_if_status_quo_infeasible=False))"
-    )
-
     def setUp(self) -> None:
         TestCase.setUp(self)
         self.branin_experiment = get_multi_type_experiment()
@@ -3123,8 +3051,8 @@ class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
             default_runner=None,
             name="branin_experiment_no_impl_runner_or_metrics",
         )
-        self.sobol_MBM_GS = choose_generation_strategy_legacy(
-            search_space=get_branin_search_space()
+        self.sobol_MBM_GS = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
         )
         self.two_sobol_steps_GS = GenerationStrategy(  # Contrived GS to ensure
             nodes=[  # that `DataRequiredError` is property handled in orchestrator.
@@ -3153,64 +3081,77 @@ class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
         self._mock_orchestrator_poll_sleep()
 
     def test_init_with_no_impl_with_runner(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment_no_impl_runner_or_metrics.update_runner(
             trial_type="type1", runner=self.runner
         )
         super().test_init_with_no_impl_with_runner()
 
     def test_update_options_with_validate_metrics(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment_no_impl_runner_or_metrics.update_runner(
             trial_type="type1", runner=self.runner
         )
         super().test_update_options_with_validate_metrics()
 
     def test_retries(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", BrokenRunnerRuntimeError())
         super().test_retries()
 
     def test_retries_nonretriable_error(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", BrokenRunnerValueError())
         super().test_retries_nonretriable_error()
 
     def test_failure_rate_some_failed(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", RunnerWithFrequentFailedTrials())
         super().test_failure_rate_some_failed()
 
     def test_failure_rate_all_failed(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", RunnerWithAllFailedTrials())
         super().test_failure_rate_all_failed()
 
     def test_run_trials_and_yield_results_with_early_stopper(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", InfinitePollRunner())
         super().test_run_trials_and_yield_results_with_early_stopper()
 
     def test_orchestrator_with_metric_with_new_data_after_completion(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner(
             "type1", SyntheticRunnerWithPredictableStatusPolling()
         )
         super().test_orchestrator_with_metric_with_new_data_after_completion()
 
     def test_poll_and_process_results_with_reasons(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner(
             "type1", RunnerWithFailedAndAbandonedTrials()
         )
         super().test_poll_and_process_results_with_reasons()
 
     def test_poll_trial_status_fallback_to_individual_polling(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner(
             "type1", RunnerWithFailingPollTrialStatus()
         )
         super().test_poll_trial_status_fallback_to_individual_polling()
 
     def test_poll_trial_status_abandons_trial_on_individual_failure(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", RunnerWithAllPollsFailing())
         super().test_poll_trial_status_abandons_trial_on_individual_failure()
 
     def test_generate_candidates_works_for_iteration(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", InfinitePollRunner())
         super().test_generate_candidates_works_for_iteration()
 
     def test_orchestrator_with_odd_index_early_stopping_strategy(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_timestamp_map_metric_experiment.update_runner(
             "type1", RunnerWithEarlyStoppingStrategy()
         )
@@ -3221,7 +3162,9 @@ class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
     ) -> None:
         # add a tracking metric
         self.branin_timestamp_map_metric_experiment.add_tracking_metric(
-            BraninMetric("branin", ["x1", "x2"]), trial_type="type1"
+            BraninMetric("branin", ["x1", "x2"]),
+            # pyrefly: ignore [unexpected-keyword]
+            trial_type="type1",
         )
         super().test_fetch_and_process_trials_data_results_failed_non_objective()
 
@@ -3237,6 +3180,7 @@ class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
     def test_run_n_trials_single_step_existing_experiment(
         self, all_completed_trials: bool = False
     ) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner(
             "type1", SyntheticRunnerWithSingleRunningTrial()
         )
@@ -3249,12 +3193,16 @@ class TestAxOrchestratorMultiTypeExperiment(TestAxOrchestrator):
         self.assertEqual(metric_names, ["m1"])
 
     def test_generate_candidates_does_not_generate_if_missing_data(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", InfinitePollRunner())
         super().test_generate_candidates_does_not_generate_if_missing_data()
 
     def test_generate_candidates_does_not_generate_if_missing_opt_config(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         self.branin_experiment.update_runner("type1", InfinitePollRunner())
         self.branin_experiment.add_tracking_metric(
-            get_branin_metric(), trial_type="type1"
+            get_branin_metric(),
+            # pyrefly: ignore [unexpected-keyword]
+            trial_type="type1",
         )
         super().test_generate_candidates_does_not_generate_if_missing_opt_config()

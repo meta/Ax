@@ -32,7 +32,6 @@ from ax.core.generator_run import GeneratorRun
 from ax.core.metric import Metric
 from ax.core.objective import Objective
 from ax.core.optimization_config import OptimizationConfig
-from ax.core.outcome_constraint import ScalarizedOutcomeConstraint
 from ax.core.parameter import ChoiceParameter, ParameterType
 from ax.core.search_space import SearchSpace
 from ax.generation_strategy.generation_strategy import (
@@ -145,6 +144,9 @@ class TestOverview(TestCase):
             )
 
     @mock_botorch_optimize
+    @TestCase.ax_long_test(
+        reason="Expensive to compute Sobol indices across multiple online experiments"
+    )
     def test_online(self) -> None:
         # Test MetricSummary can be computed for a variety of experiments which
         # resemble those we see in an online setting.
@@ -170,6 +172,9 @@ class TestOverview(TestCase):
                     self.assertIn("Relativized", card.title)
 
     @mock_botorch_optimize
+    @TestCase.ax_long_test(
+        reason="Expensive to compute Sobol indices across multiple offline experiments"
+    )
     def test_offline(self) -> None:
         # Test MetricSummary can be computed for a variety of experiments which
         # resemble those we see in an offline setting.
@@ -230,6 +235,7 @@ class TestOverview(TestCase):
 
             # Generate data rows in same loop
             for arm in trial.arms:
+                # pyrefly: ignore [bad-argument-type]
                 x1, x2 = float(arm.parameters["x1"]), float(arm.parameters["x2"])
                 data_rows.append(
                     {
@@ -395,9 +401,7 @@ class TestOverview(TestCase):
         self.assertIsNotNone(outcome_constraints)
 
         scalarized_constraints = [
-            constraint
-            for constraint in outcome_constraints
-            if isinstance(constraint, ScalarizedOutcomeConstraint)
+            constraint for constraint in outcome_constraints if constraint.is_scalarized
         ]
         self.assertGreater(
             len(scalarized_constraints),

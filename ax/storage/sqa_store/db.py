@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -70,6 +69,7 @@ if TYPE_CHECKING:
 
     class Base(SQABase):
         metadata: Any = ...
+        # pyrefly: ignore [bad-assignment]
         __tablename__: str = ...
         __table__: Any = ...
         __table_args__: Any = ...

@@ -70,10 +70,90 @@ class TestFromString(TestCase):
             ),
         )
 
+    def test_constraint_against_optimization_direction_on_objective(self) -> None:
+        # A constraint that bounds a minimized objective from below (against
+        # its optimization direction) cannot be an objective threshold, so it
+        # must be kept as a true outcome constraint. The aligned upper bound
+        # becomes an objective threshold.
+        config = optimization_config_from_string(
+            objective_str="-flops, -ne",
+            outcome_constraint_strs=[
+                "flops >= 42.50",
+                "flops <= 94.38",
+                "ne <= 0.62938",
+            ],
+        )
+        self.assertEqual(
+            config,
+            MultiObjectiveOptimizationConfig(
+                objective=Objective(
+                    expression="-flops, -ne",
+                    metric_name_to_signature={"flops": "flops", "ne": "ne"},
+                ),
+                outcome_constraints=[
+                    OutcomeConstraint(
+                        expression="flops >= 42.50",
+                        metric_name_to_signature={"flops": "flops"},
+                    ),
+                ],
+                objective_thresholds=[
+                    OutcomeConstraint(
+                        expression="flops <= 94.38",
+                        metric_name_to_signature={"flops": "flops"},
+                    ),
+                    OutcomeConstraint(
+                        expression="ne <= 0.62938",
+                        metric_name_to_signature={"ne": "ne"},
+                    ),
+                ],
+            ),
+        )
+
+    def test_relative_scalarized_constraints(self) -> None:
+        """Reject relative multi-metric expressions before generation."""
+        for objective in ["obj", "obj, obj2"]:
+            for expression in [
+                "a + 2 * b >= 0.9 * baseline",
+                "a + 2 * b <= 0.9 * baseline",
+                "a - 2 * b >= 0.9 * baseline",
+            ]:
+                with (
+                    self.subTest(objective=objective, expression=expression),
+                    self.assertRaisesRegex(
+                        UserInputError,
+                        "Scalarized outcome constraints cannot be relative",
+                    ),
+                ):
+                    optimization_config_from_string(
+                        objective_str=objective, outcome_constraint_strs=[expression]
+                    )
+            for expression in ["a >= 0.9 * baseline", "a + 0 * b >= 0.9 * baseline"]:
+                config = optimization_config_from_string(
+                    objective_str=objective, outcome_constraint_strs=[expression]
+                )
+                self.assertTrue(config.outcome_constraints[0].relative)
+                self.assertEqual(
+                    config.outcome_constraints[0].metric_weights, [("a", 1)]
+                )
+            for metric in ("b", "baseline_b"):
+                config = optimization_config_from_string(
+                    objective_str=objective,
+                    outcome_constraint_strs=[f"a + 2 * {metric} <= 1.0"],
+                )
+                self.assertFalse(config.outcome_constraints[0].relative)
+                self.assertCountEqual(
+                    config.outcome_constraints[0].metric_weights,
+                    [("a", 1), (metric, 2)],
+                )
+
     def test_objective_constraint_on_single_objective_raises(self) -> None:
-        with self.assertRaisesRegex(
-            UserInputError, "Outcome constraints may not be placed"
-        ):
-            optimization_config_from_string(
-                objective_str="ne", outcome_constraint_strs=["ne >= 0"]
-            )
+        for constraint_str in ("ne >= 0", "qps + ne >= 0"):
+            with (
+                self.subTest(constraint_str=constraint_str),
+                self.assertRaisesRegex(
+                    UserInputError, "Outcome constraints may not be placed"
+                ),
+            ):
+                optimization_config_from_string(
+                    objective_str="ne", outcome_constraint_strs=[constraint_str]
+                )

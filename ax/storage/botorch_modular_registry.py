@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from typing import Any
 
@@ -16,6 +15,7 @@ from ax.generators.torch.botorch_modular.kernels import (
     DefaultMaternKernel,
     DefaultRBFKernel,
     ScaleMaternKernel,
+    ScaleRBFLinearKernel,
 )
 from ax.generators.torch.botorch_modular.multi_acquisition import MultiAcquisition
 
@@ -87,6 +87,7 @@ from botorch.models.transforms.input import (
     InputPerturbation,
     InputTransform,
     LearnedFeatureImputation,
+    Log10,
     Normalize,
     Round,
     Warp,
@@ -193,6 +194,7 @@ MLL_REGISTRY: dict[type[MarginalLogLikelihood], str] = {
 KERNEL_REGISTRY: dict[type[Kernel], str] = {
     LinearKernel: "LinearKernel",
     ScaleMaternKernel: "ScaleMaternKernel",
+    ScaleRBFLinearKernel: "ScaleRBFLinearKernel",
     RBFKernel: "RBFKernel",
     DefaultRBFKernel: "DefaultRBFKernel",
     DefaultMaternKernel: "DefaultMaternKernel",
@@ -217,6 +219,7 @@ Mapping of BoTorch `InputTransform` classes to class name strings.
 INPUT_TRANSFORM_REGISTRY: dict[type[InputTransform], str] = {
     ChainedInputTransform: "ChainedInputTransform",
     LearnedFeatureImputation: "LearnedFeatureImputation",
+    Log10: "Log10",
     Normalize: "Normalize",
     Round: "Round",
     Warp: "Warp",

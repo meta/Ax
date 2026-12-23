@@ -167,6 +167,32 @@ class FrontierEvaluatorTest(TestCase):
         self.assertAllClose(Y, pred)
         self.assertTrue(torch.equal(torch.tensor([2], dtype=torch.long), indx))
 
+    def test_pareto_frontier_evaluator_with_partial_thresholds(self) -> None:
+        # An objective without a threshold (NaN) does not filter out any points.
+        Yvar = torch.diag_embed(self.Yvar)
+        nan = float("nan")
+        for objective_thresholds, expected_indx in (
+            # Only the second objective has a threshold, met by rows 2 and 3.
+            ([nan, 1.5], [2, 3]),
+            # Only the first objective has a threshold, met by every row.
+            ([0.5, nan], [2, 3, 4]),
+            # Only the first objective has a threshold, met by row 4 only.
+            ([2.5, nan], [4]),
+            # No objective has a threshold, same as passing no thresholds.
+            ([nan, nan], [2, 3, 4]),
+        ):
+            with self.subTest(objective_thresholds=objective_thresholds):
+                Y, cov, indx = pareto_frontier_evaluator(
+                    model=None,
+                    objective_weights=self.objective_weights,
+                    objective_thresholds=torch.tensor(objective_thresholds),
+                    Y=self.Y,
+                    Yvar=Yvar,
+                )
+                self.assertEqual(indx.tolist(), expected_indx)
+                self.assertAllClose(Y, self.Y[expected_indx])
+                self.assertAllClose(cov, Yvar[expected_indx])
+
     def test_pareto_frontier_evaluator_with_nan(self) -> None:
         Y = torch.cat([self.Y, torch.zeros(5, 1)], dim=-1)
         Yvar = torch.zeros(5, 4, 4)
@@ -219,11 +245,13 @@ class BotorchMOOUtilsTest(TestCase):
         weighted_obj = get_weighted_mc_objective(
             objective_weights=objective_weights,
         )
+        # pyrefly: ignore [bad-argument-type]
         self.assertTrue(torch.equal(weighted_obj.weights, torch.tensor([1.0, 1.0])))
+        # pyrefly: ignore [not-callable]
         self.assertEqual(weighted_obj.outcomes.tolist(), [1, 3])
 
     # test infer objective thresholds alone
-    @mock.patch(  # pyre-ignore
+    @mock.patch(
         "ax.generators.torch.botorch_moo_utils._check_posterior_type",
         wraps=lambda y: y,
     )

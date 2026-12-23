@@ -20,7 +20,9 @@ import pandas as pd
 import torch
 from ax.adapter.prediction_utils import predict_by_features
 from ax.api.configs import ChoiceParameterConfig, RangeParameterConfig
+from ax.api.utils.generation_strategy_dispatch import choose_generation_strategy
 from ax.api.utils.instantiation.from_config import parameter_from_config
+from ax.api.utils.structs import GenerationStrategyDispatchStruct
 from ax.core.arm import Arm
 from ax.core.evaluations_to_data import raw_evaluations_to_data
 from ax.core.experiment import Experiment
@@ -52,7 +54,6 @@ from ax.exceptions.core import (
     UserInputError,
 )
 from ax.exceptions.generation_strategy import MaxParallelismReachedException
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.generation_strategy.generation_strategy import GenerationStrategy
 from ax.generation_strategy.transition_criterion import MaxGenerationParallelism
 from ax.global_stopping.strategies.base import BaseGlobalStoppingStrategy
@@ -299,9 +300,9 @@ class AxClient(AnalysisBase, BestPointMixin, InstantiationBase):
                 regardless of the value of `overwrite_existing_experiment`.
             tracking_metric_names: Names of additional tracking metrics not used for
                 optimization.
-            choose_generation_strategy_kwargs: Keyword arguments to pass to
-                `choose_generation_strategy` function which determines what
-                generation strategy should be used when none was specified on init.
+            choose_generation_strategy_kwargs: Legacy strategy options to translate
+                when no strategy is supplied. Options without a modern equivalent are
+                ignored; pass a strategy explicitly for advanced customization.
             support_intermediate_data: Whether trials may report intermediate results
                 for trials that are still running (i.e. have not been completed via
                 `ax_client.complete_trial`).
@@ -336,6 +337,7 @@ class AxClient(AnalysisBase, BestPointMixin, InstantiationBase):
             }
             if len(objectives.keys()) > 1:
                 objective_kwargs["objective_thresholds"] = (
+                    # pyrefly: ignore [unsupported-operation]
                     self.build_objective_thresholds(objectives)
                 )
 
@@ -355,6 +357,7 @@ class AxClient(AnalysisBase, BestPointMixin, InstantiationBase):
             is_test=is_test,
             default_trial_type=default_trial_type,
             default_runner=default_runner,
+            # pyrefly: ignore [bad-argument-type]
             **objective_kwargs,
         )
         self._set_runner(experiment=experiment)
@@ -711,6 +714,7 @@ class AxClient(AnalysisBase, BestPointMixin, InstantiationBase):
             return None
         return self.experiment.runner.config_type
 
+    # pyrefly: ignore [not-callable]
     @retry_on_exception(
         logger=logger,
         exception_types=(RuntimeError,),
@@ -1541,6 +1545,7 @@ class AxClient(AnalysisBase, BestPointMixin, InstantiationBase):
     # ---------------------- Private helper methods. ---------------------
 
     @property
+    # pyrefly: ignore [bad-override]
     def experiment(self) -> Experiment:
         """Returns the experiment set on this Ax client."""
         return none_throws(
@@ -1556,6 +1561,7 @@ class AxClient(AnalysisBase, BestPointMixin, InstantiationBase):
         return assert_is_instance(self.experiment.trials[trial_index], Trial)
 
     @property
+    # pyrefly: ignore [bad-override]
     def generation_strategy(self) -> GenerationStrategy:
         """Returns the generation strategy, set on this experiment."""
         return none_throws(
@@ -1721,36 +1727,45 @@ class AxClient(AnalysisBase, BestPointMixin, InstantiationBase):
     def _set_generation_strategy(
         self, choose_generation_strategy_kwargs: dict[str, Any] | None = None
     ) -> None:
-        """Selects the generation strategy and applies specified dispatch kwargs,
-        if any.
-        """
-        choose_generation_strategy_kwargs = choose_generation_strategy_kwargs or {}
-        if (
-            "use_batch_trials" in choose_generation_strategy_kwargs
-            and type(self) is AxClient
-        ):
-            logger.warning(
-                "Selecting a GenerationStrategy when using BatchTrials is in beta. "
-                "Double check the recommended strategy matches your expectations."
+        """Select a strategy if the caller did not supply one, then bind it."""
+        if self._generation_strategy is None:
+            self._generation_strategy = self._choose_generation_strategy(
+                kwargs=dict(choose_generation_strategy_kwargs or {}),
             )
-        random_seed = choose_generation_strategy_kwargs.pop(
-            "random_seed", self._random_seed
-        )
-        enforce_sequential_optimization = choose_generation_strategy_kwargs.pop(
+        if self._experiment is not None:
+            self._generation_strategy.experiment = self.experiment
+
+    def _choose_generation_strategy(self, kwargs: dict[str, Any]) -> GenerationStrategy:
+        """Translate supported legacy client options to modern strategy dispatch."""
+        sequential = kwargs.pop(
             "enforce_sequential_optimization", self._enforce_sequential_optimization
         )
-        if self._generation_strategy is None:
-            self._generation_strategy = choose_generation_strategy_legacy(
-                search_space=self.experiment.search_space,
-                optimization_config=self.experiment.optimization_config,
-                enforce_sequential_optimization=enforce_sequential_optimization,
-                random_seed=random_seed,
-                torch_device=self._torch_device,
-                experiment=self.experiment,
-                **choose_generation_strategy_kwargs,
+        use_saasbo = kwargs.pop("use_saasbo", False)
+        struct = GenerationStrategyDispatchStruct(
+            method=(
+                "random_search"
+                if kwargs.pop("force_random_search", False)
+                else "quality"
+                if use_saasbo
+                else "fast"
+            ),
+            initialization_budget=kwargs.pop("num_initialization_trials", None),
+            initialization_random_seed=kwargs.pop("random_seed", self._random_seed),
+            initialize_with_center=False,
+            min_observed_initialization_trials=kwargs.pop(
+                "min_sobol_trials_observed", None
+            ),
+            allow_exceeding_initialization_budget=not sequential,
+            torch_device=str(self._torch_device) if self._torch_device else None,
+            simplify_parameter_changes=kwargs.pop("simplify_parameter_changes", False),
+        )
+        if kwargs:
+            logger.warning(
+                "Ignoring unsupported legacy generation strategy options: %s. "
+                "Pass a generation strategy explicitly to customize these settings.",
+                ", ".join(sorted(kwargs)),
             )
-        elif self._experiment:
-            self._generation_strategy.experiment = self.experiment
+        return choose_generation_strategy(struct=struct)
 
     def _save_generation_strategy_to_db_if_possible(
         self,

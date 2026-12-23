@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 # pyre-ignore-all-errors[8]
 #
 # `Mapped[T] = Column(...)` is the SA 1.4-compatible bridging form. SA 2.0 stubs
@@ -470,6 +469,7 @@ class SQAAnalysisCard(Base):
     )
     name: Mapped[str] = Column(String(NAME_OR_TYPE_FIELD_LENGTH), nullable=False)
     timestamp: Mapped[datetime] = Column(IntTimestamp, nullable=False)
+    ttl_timestamp: Mapped[int] = Column(BigInteger, nullable=False)
 
     parent_id: Mapped[int | None] = Column(
         Integer,

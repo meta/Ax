@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -1515,6 +1514,7 @@ class Experiment(Base):
         should_add_status_quo_arm: bool | None = False,
         trial_type: str | None = None,
         ttl_seconds: int | None = None,
+        arm_name_prefix: str | None = None,
     ) -> BatchTrial:
         """Create a new batch trial associated with this experiment.
 
@@ -1537,6 +1537,11 @@ class Experiment(Base):
                 'dead' trials, for which the evaluation process might have
                 crashed etc., and which should be considered stale after
                 their 'time to live' has passed.
+            arm_name_prefix: If provided, arms added to this trial will be
+                named ``{arm_name_prefix}_{trial_index}_{i}`` instead of the
+                default ``{trial_index}_{i}`` scheme. Retaining the trial and
+                arm indices keeps arm names unique even when the same prefix is
+                reused across multiple trials.
         """
         if ttl_seconds is not None:
             self._trials_have_ttl = True
@@ -1547,6 +1552,7 @@ class Experiment(Base):
             generator_runs=generator_runs,
             should_add_status_quo_arm=should_add_status_quo_arm,
             ttl_seconds=ttl_seconds,
+            arm_name_prefix=arm_name_prefix,
         )
 
     def get_batch_trial(self, trial_index: int) -> BatchTrial:
@@ -1603,6 +1609,7 @@ class Experiment(Base):
 
         return filtered_by_status
 
+    # pyrefly: ignore [not-callable]
     @retry_on_exception(retries=3, no_retry_on_exception_types=NO_RETRY_EXCEPTIONS)
     def stop_trial_runs(
         self, trials: list[BaseTrial], reasons: list[str | None] | None = None
@@ -2262,16 +2269,27 @@ class Experiment(Base):
                 }
 
             for constraint in opt_config.all_constraints:
-                c_name = constraint.metric_names[0]
-                if c_name not in objective_threshold_names:
-                    if c_name in records:
+                if constraint.is_scalarized:
+                    for c_name in constraint.metric_names:
+                        if (
+                            c_name not in objective_threshold_names
+                            and c_name in records
+                        ):
+                            records[c_name][METRIC_DF_COLNAMES["goal"]] = "constrain"
+                        if c_name in records:
+                            records[c_name][METRIC_DF_COLNAMES["bound"]] = (
+                                constraint.expression
+                            )
+                else:
+                    c_name = constraint.metric_names[0]
+                    if c_name not in objective_threshold_names and c_name in records:
                         records[c_name][METRIC_DF_COLNAMES["goal"]] = "constrain"
-                op = ">= " if constraint.op == ComparisonOp.GEQ else "<= "
-                relative = "%" if constraint.relative else ""
-                if c_name in records:
-                    records[c_name][METRIC_DF_COLNAMES["bound"]] = (
-                        f"{op}{constraint.bound}{relative}"
-                    )
+                    op = ">= " if constraint.op == ComparisonOp.GEQ else "<= "
+                    relative = "%" if constraint.relative else ""
+                    if c_name in records:
+                        records[c_name][METRIC_DF_COLNAMES["bound"]] = (
+                            f"{op}{constraint.bound}{relative}"
+                        )
 
         for metric in self.tracking_metrics or []:
             records[metric.name][METRIC_DF_COLNAMES["goal"]] = "track"

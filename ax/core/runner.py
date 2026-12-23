@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -282,11 +281,11 @@ class Runner(Base, SerializationMixin, ABC):
     def clone(self) -> Self:
         """Create a copy of this Runner."""
         cls = type(self)
-        # pyre-ignore[45]: Cannot instantiate abstract class `Runner`.
         return cls(
             **cls.deserialize_init_args(args=cls.serialize_init_args(obj=self)),
         )
 
+    # pyrefly: ignore [bad-override]
     def __eq__(self, other: Runner) -> bool:
         same_class = self.__class__ == other.__class__
         same_init_args = self.serialize_init_args(

@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import warnings
 from pathlib import Path
@@ -26,11 +25,12 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
     FixedParameter,
+    Parameter,
     RangeParameter,
 )
 from ax.core.parameter_constraint import ParameterConstraint
@@ -190,6 +190,15 @@ def trial_to_dict(trial: Trial) -> dict[str, Any]:
     }
 
 
+def _parameter_backfill_and_default_to_dict(parameter: Parameter) -> dict[str, Any]:
+    # Older decoders reject these keys, so only write them when set.
+    values = {
+        "backfill_value": parameter.backfill_value,
+        "default_value": parameter.default_value,
+    }
+    return {key: value for key, value in values.items() if value is not None}
+
+
 def range_parameter_to_dict(parameter: RangeParameter) -> dict[str, Any]:
     """Convert Ax range parameter to a dictionary."""
     return {
@@ -203,6 +212,7 @@ def range_parameter_to_dict(parameter: RangeParameter) -> dict[str, Any]:
         "digits": parameter.digits,
         "is_fidelity": parameter.is_fidelity,
         "target_value": parameter.target_value,
+        **_parameter_backfill_and_default_to_dict(parameter),
     }
 
 
@@ -227,6 +237,7 @@ def choice_parameter_to_dict(parameter: ChoiceParameter) -> dict[str, Any]:
         "target_value": parameter.target_value,
         "dependents": parameter.dependents if parameter.is_hierarchical else None,
         "sort_values": parameter.sort_values,
+        **_parameter_backfill_and_default_to_dict(parameter),
     }
 
 
@@ -252,6 +263,7 @@ def fixed_parameter_to_dict(parameter: FixedParameter) -> dict[str, Any]:
         "is_fidelity": parameter.is_fidelity,
         "target_value": parameter.target_value,
         "dependents": parameter.dependents if parameter.is_hierarchical else None,
+        **_parameter_backfill_and_default_to_dict(parameter),
     }
 
 
@@ -357,28 +369,10 @@ def scalarized_objective_to_dict(objective: ScalarizedObjective) -> dict[str, An
 
 def outcome_constraint_to_dict(outcome_constraint: OutcomeConstraint) -> dict[str, Any]:
     """Convert Ax outcome constraint to a dictionary."""
-    metric_name = outcome_constraint.metric_names[0]
     return {
-        "__type": outcome_constraint.__class__.__name__,
-        "metric": Metric(name=metric_name),
-        "op": outcome_constraint.op,
-        "bound": outcome_constraint.bound,
-        "relative": outcome_constraint.relative,
-    }
-
-
-def scalarized_outcome_constraint_to_dict(
-    outcome_constraint: ScalarizedOutcomeConstraint,
-) -> dict[str, Any]:
-    """Convert Ax scalarized outcome constraint to a dictionary."""
-    metrics = [Metric(name=name) for name, _ in outcome_constraint.metric_weights]
-    return {
-        "__type": outcome_constraint.__class__.__name__,
-        "metrics": metrics,
-        "weights": outcome_constraint.weights,
-        "op": outcome_constraint.op,
-        "bound": outcome_constraint.bound,
-        "relative": outcome_constraint.relative,
+        "__type": "OutcomeConstraint",
+        "expression": outcome_constraint.expression,
+        "metric_name_to_signature": outcome_constraint.metric_name_to_signature,
     }
 
 
@@ -790,21 +784,14 @@ def _build_opt_config_dict(
     objective_dict = _build_objective_dict(
         objective=opt_config.objective, experiment_metrics=experiment_metrics
     )
-    constraint_dicts = [
-        _build_constraint_dict(constraint=c, experiment_metrics=experiment_metrics)
-        for c in opt_config.outcome_constraints
-    ]
     result: dict[str, Any] = {
         "__type": opt_config.__class__.__name__,
         "objective": objective_dict,
-        "outcome_constraints": constraint_dicts,
+        "outcome_constraints": opt_config.outcome_constraints,
         "pruning_target_parameterization": opt_config.pruning_target_parameterization,
     }
     if isinstance(opt_config, MultiObjectiveOptimizationConfig):
-        result["objective_thresholds"] = [
-            _build_constraint_dict(constraint=t, experiment_metrics=experiment_metrics)
-            for t in opt_config.objective_thresholds
-        ]
+        result["objective_thresholds"] = opt_config.objective_thresholds
     if isinstance(opt_config, PreferenceOptimizationConfig):
         result[PREFERENCE_PROFILE_NAME] = opt_config.preference_profile_name
         result[EXPECT_RELATIVIZED_OUTCOMES] = opt_config.expect_relativized_outcomes
@@ -866,19 +853,3 @@ def _build_objective_dict(
             "metric": metric,
             "minimize": objective.minimize,
         }
-
-
-def _build_constraint_dict(
-    constraint: OutcomeConstraint,
-    experiment_metrics: dict[str, Metric],
-) -> dict[str, Any]:
-    """Build constraint dict with real metric objects from experiment."""
-    metric_name = constraint.metric_names[0]
-    metric = experiment_metrics.get(metric_name, Metric(name=metric_name))
-    return {
-        "__type": constraint.__class__.__name__,
-        "metric": metric,
-        "op": constraint.op,
-        "bound": constraint.bound,
-        "relative": constraint.relative,
-    }

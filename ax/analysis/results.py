@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import itertools
 from collections.abc import Sequence
@@ -34,7 +33,6 @@ from ax.core.batch_trial import BatchTrial
 from ax.core.data import MAP_KEY
 from ax.core.experiment import Experiment
 from ax.core.map_metric import MapMetric
-from ax.core.outcome_constraint import ScalarizedOutcomeConstraint
 from ax.core.trial_status import TrialStatus
 from ax.core.utils import is_bandit_experiment
 from ax.exceptions.core import UserInputError
@@ -128,6 +126,7 @@ class ResultsAnalysis(Analysis):
         relativize = experiment.status_quo is not None and has_batch_trials
         # Compute both observed and modeled effects for each objective and constraint.
         arm_effect_pair_group = (
+            # pyrefly: ignore [bad-instantiation]
             ArmEffectsPair(
                 metric_names=[
                     *regression_objective_names,
@@ -256,8 +255,7 @@ class ResultsAnalysis(Analysis):
         # Compute best trials, skip for experiments with ScalarizedOutcomeConstraints or
         # BatchTrials as it is not supported yet
         has_scalarized_outcome_constraints = optimization_config is not None and any(
-            isinstance(oc, ScalarizedOutcomeConstraint)
-            for oc in optimization_config.outcome_constraints
+            oc.is_scalarized for oc in optimization_config.outcome_constraints
         )
         best_trials_card = (
             BestTrials().compute_or_error_card(
@@ -342,6 +340,7 @@ class ResultsAnalysis(Analysis):
 
 
 @final
+# pyrefly: ignore [bad-class-definition]
 class ArmEffectsPair(Analysis):
     """
     Compute two ArmEffectsPlots in a single AnalysisCardGroup, one plotting model

@@ -543,6 +543,7 @@ class CrossValidationTest(TestCase):
             mock_posterior = GPyTorchPosterior(distribution=mock_mvn)
 
             # Get the surrogate model from the adapter
+            # pyrefly: ignore [missing-attribute]
             surrogate = self.adapter.generator.surrogate
             model = surrogate.model
 
@@ -562,7 +563,6 @@ class CrossValidationTest(TestCase):
 
         # Test conditions that should prevent efficient LOO CV from being used
         # Each tuple: (kwargs_override, adapter_override, description)
-        # pyre-ignore[9]: Type is correct for cross_validate kwargs
         conditions_preventing_efficient_loo: list[
             tuple[dict[str, object], TorchAdapter | None, str]
         ] = [
@@ -661,6 +661,7 @@ class CrossValidationTest(TestCase):
             mock_posterior = mock.MagicMock()
             mock_posterior.__class__.__name__ = "UnknownPosterior"
 
+            # pyrefly: ignore [missing-attribute]
             surrogate = self.adapter.generator.surrogate
             model = surrogate.model
 
@@ -956,6 +957,7 @@ class CrossValidationTest(TestCase):
         model = assert_is_instance(surrogate.model, SaasFullyBayesianSingleTaskGP)
 
         # Get training data shape info
+        # pyrefly: ignore [unsupported-operation]
         train_X = model.train_inputs[0]
         d = train_X.shape[-1]
         num_models = 4  # Number of MCMC samples
@@ -1041,7 +1043,6 @@ def _create_adapter_with_all_in_design_points() -> TorchAdapter:
     Returns:
         A TorchAdapter with all points in-design.
     """
-    # pyre-ignore [9]: Pyre is too picky with union types.
     parameterizations: list[TParameterization] = [
         {"x": x} for x in [1.0, 2.0, 3.0, 4.0]
     ]

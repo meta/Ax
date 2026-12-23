@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import json
 from json import JSONDecodeError
@@ -24,6 +23,7 @@ class JSONEncodedObject(TypeDecorator):
 
     """
 
+    # pyrefly: ignore [bad-override-mutable-attribute]
     impl: VARCHAR = VARCHAR(JSON_FIELD_LENGTH)
 
     cache_ok = True
@@ -46,7 +46,6 @@ class JSONEncodedObject(TypeDecorator):
     def process_result_value(self, value: Any, dialect: Any) -> Any:
         if value is not None:
             try:  # TODO T61331534: revert this; just a hotfix for AutoML
-                # pyre-fixme[6]: `object_pairs_hook` expects a callable but
                 #  `type[Any] | None` is stored; compatible at runtime.
                 return json.loads(value, object_pairs_hook=self.object_pairs_hook)
             except JSONDecodeError:

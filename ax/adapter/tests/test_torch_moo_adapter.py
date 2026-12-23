@@ -7,7 +7,7 @@
 # pyre-strict
 
 from contextlib import ExitStack
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -67,7 +67,7 @@ class MultiObjectiveTorchAdapterTest(TestCase):
     )
     @skip_fit_gpytorch_mll
     def helper_test_pareto_frontier(
-        self, _, outcome_constraints: list[OutcomeConstraint] | None
+        self, _: Mock, outcome_constraints: list[OutcomeConstraint] | None
     ) -> None:
         """
         Make sure Pareto-related functions run.
@@ -262,6 +262,58 @@ class MultiObjectiveTorchAdapterTest(TestCase):
                     outcome_constraints=outcome_constraints
                 )
 
+    @patch(
+        # Mocking `BraninMetric` as not available while running, so it will
+        # be grabbed from cache during `fetch_data`.
+        f"{STUBS_PATH}.BraninMetric.is_available_while_running",
+        return_value=False,
+    )
+    @skip_fit_gpytorch_mll
+    def test_pareto_frontier_with_partial_objective_thresholds(self, _: Mock) -> None:
+        # Both objectives are minimized, and only branin_a has a threshold.
+        exp = get_branin_experiment_with_multi_objective(
+            has_optimization_config=True, with_batch=True
+        )
+        for trial in exp.trials.values():
+            trial.mark_running(no_runner_required=True).mark_completed()
+        exp.attach_data(
+            get_branin_data_multi_objective(trial_indices=exp.trials.keys())
+        )
+        adapter = TorchAdapter(experiment=exp, generator=BoTorchGenerator())
+        objective_thresholds: list[OutcomeConstraint] = [
+            ObjectiveThreshold(
+                metric=exp.metrics["branin_a"],
+                bound=5.0,
+                relative=False,
+                op=ComparisonOp.LEQ,
+            )
+        ]
+        # (branin_a, branin_b) of each point. All of them are Pareto optimal, and
+        # only point "2" does not meet the threshold on branin_a.
+        means = [(1.0, 4.0), (4.0, 1.0), (6.0, 0.5), (3.0, 3.0)]
+        frontier = pareto_frontier(
+            adapter=adapter,
+            objective_thresholds=objective_thresholds,
+            observation_features=[
+                ObservationFeatures(parameters={"x1": float(i), "x2": 0.0})
+                for i in range(len(means))
+            ],
+            observation_data=[
+                ObservationData(
+                    metric_signatures=["branin_a", "branin_b"],
+                    means=np.array(m),
+                    covariance=np.eye(2),
+                )
+                for m in means
+            ],
+            arm_names=[str(i) for i in range(len(means))],
+            use_model_predictions=False,
+        )
+        # The missing threshold on branin_b does not filter out any point. Its
+        # reference value is inferred from the frontier (4.3), so the points are
+        # sorted by individual hypervolume: 1 * 3.3, 2 * 1.3 and 4 * 0.3.
+        self.assertEqual([obs.arm_name for obs in frontier], ["1", "3", "0"])
+
     @mock_botorch_optimize
     def test_get_pareto_frontier_and_configs_input_validation(self) -> None:
         exp = get_branin_experiment_with_multi_objective(
@@ -324,7 +376,7 @@ class MultiObjectiveTorchAdapterTest(TestCase):
         f"{STUBS_PATH}.BraninMetric.is_available_while_running",
         return_value=False,
     )
-    def test_hypervolume(self, _, cuda: bool = False) -> None:
+    def test_hypervolume(self, _: Mock, cuda: bool = False) -> None:
         for num_objectives in (2, 3):
             exp = get_branin_experiment_with_multi_objective(
                 has_optimization_config=True,
@@ -333,7 +385,6 @@ class MultiObjectiveTorchAdapterTest(TestCase):
             )
             for trial in exp.trials.values():
                 trial.mark_running(no_runner_required=True).mark_completed()
-            # pyre-fixme[16]: Optional type has no attribute `metrics`.
             metrics_dict = exp.metrics
             # Objective thresholds and synthetic observations chosen to have closed-form
             # hypervolumes to test.
@@ -431,6 +482,47 @@ class MultiObjectiveTorchAdapterTest(TestCase):
                 )
                 self.assertTrue(predicted_hv >= 0)
 
+    def test_hypervolume_one_selected_metric_with_partial_thresholds(self) -> None:
+        """Measure the latency interval without requiring an accuracy threshold."""
+        optimization_config = MultiObjectiveOptimizationConfig(
+            objective=Objective(
+                expression="acc, -lat",
+                metric_name_to_signature={"acc": "acc", "lat": "lat"},
+            ),
+            objective_thresholds=[
+                OutcomeConstraint(
+                    expression="lat <= 8",
+                    metric_name_to_signature={"lat": "lat"},
+                )
+            ],
+        )
+        for latencies, expected in (
+            ((5.0, 2.0), 6.0),
+            ((10.0, 9.0), 0.0),
+            ((9.0, 8.0), 0.0),
+        ):
+            exp = get_experiment_with_observations(
+                observations=[(0.9, latencies[0]), (0.8, latencies[1])],
+                optimization_config=optimization_config,
+            )
+            generator = BoTorchGenerator()
+            with patch.object(generator, "fit"):
+                adapter = TorchAdapter(
+                    experiment=exp, generator=generator, transforms=[]
+                )
+            observations = adapter.get_training_data().convert_to_list_of_observations()
+            with patch.object(
+                adapter,
+                "_predict_observation_data",
+                return_value=[obs.data for obs in observations],
+            ):
+                for compute in (observed_hypervolume, predicted_hypervolume):
+                    with self.subTest(latencies=latencies, compute=compute.__name__):
+                        self.assertEqual(
+                            compute(adapter=adapter, selected_metrics=["lat"]),
+                            expected,
+                        )
+
     def test_hypervolume_cuda(self) -> None:
         if torch.cuda.is_available():
             self.test_hypervolume(cuda=True)
@@ -442,7 +534,7 @@ class MultiObjectiveTorchAdapterTest(TestCase):
         return_value=False,
     )
     @mock_botorch_optimize
-    def test_infer_objective_thresholds(self, _, cuda: bool = False) -> None:
+    def test_infer_objective_thresholds(self, _: Mock, cuda: bool = False) -> None:
         exp = get_branin_experiment_with_multi_objective(
             has_optimization_config=True,
             with_completed_batch=True,

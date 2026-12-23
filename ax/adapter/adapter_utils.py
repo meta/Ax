@@ -34,11 +34,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     TRefPoint,
 )
-from ax.core.outcome_constraint import (
-    ComparisonOp,
-    OutcomeConstraint,
-    ScalarizedOutcomeConstraint,
-)
+from ax.core.outcome_constraint import ComparisonOp, OutcomeConstraint
 from ax.core.parameter import ChoiceParameter, ParameterType, RangeParameter
 from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.search_space import SearchSpace, SearchSpaceDigest
@@ -65,6 +61,7 @@ from botorch.utils.datasets import ContextualDataset, RankingDataset, Supervised
 from botorch.utils.multi_objective.box_decompositions.dominated import (
     DominatedPartitioning,
 )
+from botorch.utils.multi_objective.hypervolume import infer_reference_point
 from pyre_extensions import assert_is_instance, none_throws
 from torch import LongTensor, Tensor
 
@@ -406,13 +403,9 @@ def extract_outcome_constraints(
     b = np.zeros((len(outcome_constraints), 1))
     for i, c in enumerate(outcome_constraints):
         s = 1 if c.op == ComparisonOp.LEQ else -1
-        if isinstance(c, ScalarizedOutcomeConstraint):
-            for c_metric_sig, c_weight in c.metric_weights:
-                j = outcomes.index(c_metric_sig)
-                A[i, j] = s * c_weight
-        else:
-            j = outcomes.index(c.metric_signatures[0])
-            A[i, j] = s
+        for c_metric_sig, c_weight in c.metric_weights:
+            j = outcomes.index(c_metric_sig)
+            A[i, j] = s * c_weight
         b[i, 0] = s * c.bound
     return (A, b)
 
@@ -639,7 +632,9 @@ def transform_callback(
                 observation_features
             )
         new_x: list[float] = [
-            float(observation_features[0].parameters[p]) for p in param_names
+            # pyrefly: ignore [bad-argument-type]
+            float(observation_features[0].parameters[p])
+            for p in param_names
         ]
         # turn it back into an array
         return np.array(new_x)
@@ -655,6 +650,8 @@ def get_pareto_frontier_and_configs(
     optimization_config: MultiObjectiveOptimizationConfig | None = None,
     arm_names: list[str | None] | None = None,
     use_model_predictions: bool = True,
+    *,
+    hypervolume_metrics: list[str] | None = None,
 ) -> tuple[list[Observation], Tensor, Tensor, Tensor | None]:
     """Helper that applies transforms and calls ``frontier_evaluator``.
 
@@ -676,6 +673,9 @@ def get_pareto_frontier_and_configs(
             ``observation_features`` to compute Pareto front. If ``False``,
             will use ``observation_data`` directly to compute Pareto front, ignoring
             ``observation_features``.
+        hypervolume_metrics: Metrics selected for hypervolume, if this frontier will
+            be used for that calculation. A finite one-dimensional reference point
+            does not require thresholds for the other objectives.
 
     Returns: Four-item tuple of:
           - frontier_observations: Observations of points on the pareto frontier,
@@ -753,12 +753,23 @@ def get_pareto_frontier_and_configs(
         pending_observations=None,
         final_transform=array_to_tensor,
     )
+    frontier_thresholds = obj_t
+    if obj_t is not None and hypervolume_metrics is not None and obj_t.isnan().any():
+        selected_thresholds = obj_t[
+            _get_selected_objective_mask(
+                outcomes=adapter.outcomes,
+                objective_weights=obj_w,
+                selected_metrics=hypervolume_metrics,
+            )
+        ]
+        if selected_thresholds.numel() == 1 and selected_thresholds.isfinite():
+            frontier_thresholds = obj_t.masked_fill(obj_t.isnan(), -torch.inf)
     f, cov, indx = pareto_frontier_evaluator(
         model=None,
         X=None,
         Y=Y,
         Yvar=Yvar,
-        objective_thresholds=obj_t,
+        objective_thresholds=frontier_thresholds,
         objective_weights=obj_w,
         outcome_constraints=oc_c,
     )
@@ -835,6 +846,11 @@ def pareto_frontier(
     # Apply appropriate weights
     obj = get_weighted_mc_objective(objective_weights=obj_w)
     f_t = obj(f)
+
+    # Objectives without a threshold (NaN) get a reference value inferred from the
+    # frontier, so the hypervolumes below are not NaN. Given thresholds are kept.
+    if obj_t.isnan().any() and f_t.shape[0] > 0:
+        obj_t = torch.where(obj_t.isnan(), infer_reference_point(pareto_Y=f_t), obj_t)
 
     # Compute individual hypervolumes by taking the difference between the observation
     # and the reference point and multiplying
@@ -967,13 +983,14 @@ def hypervolume(
         The (feasible) hypervolume.
 
     """
-    frontier_observations, f, obj_w, obj_t = get_pareto_frontier_and_configs(
+    _, f, obj_w, obj_t = get_pareto_frontier_and_configs(
         adapter=adapter,
         observation_features=observation_features,
         observation_data=observation_data,
         objective_thresholds=objective_thresholds,
         optimization_config=optimization_config,
         use_model_predictions=use_model_predictions,
+        hypervolume_metrics=selected_metrics,
     )
     if obj_t is None:
         raise ValueError(
@@ -992,21 +1009,38 @@ def hypervolume(
         if any(m not in oc.objective.metric_names for m in selected_metrics):
             raise ValueError("All selected metrics must be objectives.")
 
-    # Create a mask indicating selected metrics
-    selected_metrics_mask = torch.tensor(
-        [metric in selected_metrics for metric in adapter.outcomes],
-        dtype=torch.bool,
-        device=f.device,
+    selected_metrics_mask = _get_selected_objective_mask(
+        outcomes=adapter.outcomes,
+        objective_weights=obj_w,
+        selected_metrics=selected_metrics,
     )
-    # Apply appropriate weights
     obj = get_weighted_mc_objective(objective_weights=obj_w)
-    f_t = obj(f)
-    obj_mask = (obj_w != 0).any(dim=0).nonzero().view(-1)
-    selected_metrics_mask = selected_metrics_mask[obj_mask]
-    f_t = f_t[:, selected_metrics_mask]
-    obj_t = none_throws(obj_t)[selected_metrics_mask]
+    f_t = obj(f)[:, selected_metrics_mask]
+    obj_t = obj_t[selected_metrics_mask]
+    if obj_t.numel() == 1 and obj_t.isfinite():
+        if f_t.numel() == 0:
+            return 0.0
+        return (f_t.max() - obj_t[0]).clamp_min(0).item()
+
     bd = DominatedPartitioning(ref_point=obj_t, Y=f_t)
     return bd.compute_hypervolume().item()
+
+
+def _get_selected_objective_mask(
+    outcomes: list[str], objective_weights: Tensor, selected_metrics: list[str]
+) -> Tensor:
+    """Map selected metric names to a mask over objective coordinates.
+
+    ``outcomes`` labels the columns of ``objective_weights``; ``selected_metrics``
+    names the metrics to retain. Columns with zero weight in every objective are
+    dropped so constraint-only and tracking outcomes do not appear in the mask.
+    """
+    selected_outcomes = torch.tensor(
+        [metric in selected_metrics for metric in outcomes],
+        dtype=torch.bool,
+        device=objective_weights.device,
+    )
+    return selected_outcomes[(objective_weights != 0).any(dim=0)]
 
 
 def _get_multiobjective_optimization_config(
@@ -1221,8 +1255,7 @@ def feasible_hypervolume(
             raise ValueError(
                 "Benchmark aggregation does not support relative constraints"
             )
-        oc_sig = oc.metric_signatures[0]
-        g = values[oc_sig]
+        g = np.sum([weight * values[sig] for sig, weight in oc.metric_weights], axis=0)
         feas = g <= oc.bound if oc.op == ComparisonOp.LEQ else g >= oc.bound
         f_vals[~feas] = obj_thresholds
 
@@ -1418,17 +1451,60 @@ def prep_pairwise_data(
             the number of features.
         Y: Tensor of shape `(n, 1)` with binary 0 or 1 outcomes with 1 indicating
             that is the preferred arm in the trial.
-        group_indices: Indices of groups of each observation. We have exactly two
-            arms per group with exactly one 0 and one 1 in Y.
+        group_indices: Indices of groups of each observation. A valid comparison
+            group has exactly two arms with exactly one 0 and one 1 in Y. Groups
+            that do not satisfy this (e.g. a single arm, or two arms with the same
+            label) are dropped with a warning before pairing, so callers are not
+            required to guarantee this invariant.
         outcome: Name of the outcome.
         parameters: Names of the features.
 
     Returns:
         A `RankingDataset` for pairwise preference modeling.
+
+    Raises:
+        UserInputError: If no valid comparison group remains after dropping
+            incomplete groups.
     """
     sorted_indices = torch.argsort(group_indices)
     X = X[sorted_indices]
     Y = Y[sorted_indices]
+    group_indices = group_indices[sorted_indices]
+
+    # Each comparison group must contain exactly two arms with exactly one
+    # preferred (`1`) and one not (`0`) to form a valid pair. Upstream filtering
+    # -- e.g. dropping arms whose outcome is NaN or removing stale LILO labels --
+    # can leave a group with a single arm (yielding an odd number of observations
+    # that cannot be reshaped into pairs and would otherwise crash with a cryptic
+    # `shape '[-1, 2]' is invalid` error) or with two identically-labeled arms
+    # (which would be silently mispaired). Drop any such invalid group.
+    unique_groups, inverse, counts = torch.unique(
+        group_indices, return_inverse=True, return_counts=True
+    )
+    label_sums = torch.zeros(
+        unique_groups.shape[0], dtype=Y.dtype, device=Y.device
+    ).scatter_add_(0, inverse, Y.view(-1))
+    invalid_groups = unique_groups[(counts != 2) | (label_sums != 1)]
+    if invalid_groups.numel() > 0:
+        keep_mask = ~torch.isin(group_indices, invalid_groups)
+        logger.warning(
+            f"Dropping {int((~keep_mask).sum())} pairwise preference "
+            f"observation(s) from {int(invalid_groups.numel())} comparison "
+            "group(s) that do not contain exactly two arms with exactly one "
+            "preferred (1) and one not-preferred (0) label. Each pairwise "
+            "comparison requires exactly two such arms."
+        )
+        X = X[keep_mask]
+        Y = Y[keep_mask]
+        group_indices = group_indices[keep_mask]
+
+    if Y.numel() == 0:
+        raise UserInputError(
+            "No valid pairwise comparison groups remain for outcome "
+            f"'{outcome}' after dropping incomplete groups. Each pairwise "
+            "comparison requires exactly two arms with exactly one preferred "
+            "(1) and one not-preferred (0) label."
+        )
 
     # Update Xs and Ys shapes for PairwiseGP
     Y = _binary_pref_to_comp_pair(Y=Y)

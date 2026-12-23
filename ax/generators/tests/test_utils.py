@@ -64,7 +64,7 @@ class UtilsTest(TestCase):
         )
         X_obs = model.predict.mock_calls[0][1][0]
         self.assertEqual(X_obs.shape, (3, 2))
-        # pyre-fixme[6]: For 2nd argument expected `Union[_SupportsArray[dtype[typing...
+        self.assertIsNotNone(xbest)
         self.assertTrue(np.array_equal(X_obs[1, :], xbest))  # 1 should be best
 
         # Test with specified utility baseline
@@ -79,7 +79,7 @@ class UtilsTest(TestCase):
         )
         X_obs = model.predict.mock_calls[1][1][0]
         self.assertEqual(X_obs.shape, (3, 2))
-        # pyre-fixme[6]: For 2nd argument expected `Union[_SupportsArray[dtype[typing...
+        self.assertIsNotNone(xbest)
         self.assertTrue(np.array_equal(X_obs[2, :], xbest))  # 2 should be best
 
         # Test with feasibility threshold
@@ -94,7 +94,7 @@ class UtilsTest(TestCase):
         )
         X_obs = model.predict.mock_calls[2][1][0]
         self.assertEqual(X_obs.shape, (3, 2))
-        # pyre-fixme[6]: For 2nd argument expected `Union[_SupportsArray[dtype[typing...
+        self.assertIsNotNone(xbest)
         self.assertTrue(np.array_equal(X_obs[0, :], xbest))  # 0 should be best
 
         # Parameter infeasible
@@ -186,6 +186,18 @@ class UtilsTest(TestCase):
         )
         dc2_ff = mk_discrete_choices(ssd2, fixed_features={1: 0})
         self.assertEqual(dc2_ff, {1: [0], 2: [3, 4]})
+        # Regression for facebook/Ax#5254: fixing a continuous feature whose
+        # index is lower than existing discrete keys must not append it out of
+        # order (dict ** merge preserves insertion order).
+        ssd3 = SearchSpaceDigest(
+            feature_names=["a", "b", "c"],
+            bounds=[(0, 1), (0, 2), (3, 4)],
+            ordinal_features=[1, 2],
+            discrete_choices={1: [0, 1, 2], 2: [3, 4]},
+        )
+        dc3_ff = mk_discrete_choices(ssd3, fixed_features={0: 0.5})
+        self.assertEqual(dc3_ff, {0: [0.5], 1: [0, 1, 2], 2: [3, 4]})
+        self.assertEqual(list(dc3_ff.keys()), [0, 1, 2])
 
     def test_EnumerateDiscreteCombinations(self) -> None:
         dc1 = {1: [0, 1, 2]}
@@ -214,6 +226,7 @@ class UtilsTest(TestCase):
             # 1. (0.6, 0.6): sum=1.2 satisfies, but rounds to (1,1): sum=2 violates
             # 2. (0.4, 0.4): sum=0.8 satisfies, rounds to (0,0): sum=0 satisfies
             call_count = 0
+            # pyrefly: ignore [bad-specialization]
             values_to_return: list[npt.NDArray[np.floating[Any]]] = [
                 np.array([[0.6, 0.6]]),
                 np.array([[0.4, 0.4]]),
@@ -224,6 +237,7 @@ class UtilsTest(TestCase):
                 d: int,
                 tunable_feature_indices: npt.NDArray[np.intp],
                 fixed_features: dict[int, float] | None,
+                # pyrefly: ignore [bad-specialization]
             ) -> npt.NDArray[np.floating[Any]]:
                 nonlocal call_count
                 result = values_to_return[min(call_count, len(values_to_return) - 1)]
@@ -231,7 +245,9 @@ class UtilsTest(TestCase):
                 return result
 
             def rounding_func(
+                # pyrefly: ignore [bad-specialization]
                 point: npt.NDArray[np.floating[Any]],
+                # pyrefly: ignore [bad-specialization]
             ) -> npt.NDArray[np.floating[Any]]:
                 return np.round(point)
 

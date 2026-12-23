@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from collections.abc import Iterable, Sequence
 from typing import Any, Self
@@ -121,7 +120,6 @@ class MultiTypeExperiment(Experiment):
 
     # pyre does not support inferring the type of property setter decorators
     # or the `.fset` attribute on properties.
-    # pyre-fixme[56]: Pyre was not able to infer the type of the decorator.
     @Experiment.optimization_config.setter
     def optimization_config(self, optimization_config: OptimizationConfig) -> None:
         # pyre-fixme[16]: `Optional` has no attribute `fset`.
@@ -312,8 +310,10 @@ class MultiTypeExperiment(Experiment):
         """
         opt_config_types = {
             metric_name: self.default_trial_type
+            # pyrefly: ignore [missing-attribute]
             for metric_name in self.optimization_config.metric_names
         }
+        # pyrefly: ignore [bad-return]
         return {**opt_config_types, **self._metric_to_trial_type}
 
     # -- Overridden functions from Base Experiment Class --

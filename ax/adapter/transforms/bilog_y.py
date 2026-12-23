@@ -66,12 +66,20 @@ class BilogY(Transform):
             config=config,
         )
         if adapter is not None and adapter._optimization_config is not None:
+            constraints = adapter._optimization_config.outcome_constraints
+            scalarized_metrics = {
+                sig
+                for oc in constraints
+                if oc.is_scalarized
+                for sig in oc.metric_signatures
+            }
             # TODO @deriksson: Add support for relative outcome constraints
             self.metric_to_bound: dict[str, float] = {
                 sig: oc.bound
-                for oc in adapter._optimization_config.outcome_constraints
-                if not oc.relative
+                for oc in constraints
+                if not oc.relative and not oc.is_scalarized
                 for sig in oc.metric_signatures
+                if sig not in scalarized_metrics
             }
         else:
             self.metric_to_bound = {}
@@ -109,6 +117,7 @@ class BilogY(Transform):
                         mean=obsd.means[i],
                         sem=None,
                         variance=obsd.covariance[i, i],
+                        # pyrefly: ignore [bad-argument-type]
                         transform=lambda y, bound=bound: transform(y, bound),
                     )
         return observation_data

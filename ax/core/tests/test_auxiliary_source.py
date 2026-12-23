@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import logging
 import unittest
@@ -294,6 +293,7 @@ class AuxiliarySourceTest(unittest.TestCase):
                     arm_name="ood",
                 )
             )
+            # pyrefly: ignore [bad-argument-type]
             rval = float(observations[0].features.parameters["rp1"])
             self.assertEqual(
                 set(observations[0].features.parameters.keys()),

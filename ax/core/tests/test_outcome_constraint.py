@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import warnings
 
@@ -96,9 +95,16 @@ class OutcomeConstraintTest(TestCase):
             self.assertTrue(len(deprecation_warnings) > 0)
 
         self.assertEqual(oc.metric_names, ["foo"])
+        self.assertFalse(oc.is_scalarized)
         self.assertEqual(oc.op, ComparisonOp.GEQ)
         self.assertEqual(oc.bound, 0.0)
         self.assertTrue(oc.relative)
+
+        scalarized = OutcomeConstraint(
+            expression="2 * foo - bar <= 10",
+            metric_name_to_signature={"foo": "foo", "bar": "bar"},
+        )
+        self.assertTrue(scalarized.is_scalarized)
 
         # Cannot specify both expression and metric
         with self.assertRaisesRegex(UserInputError, "Cannot specify both"):
@@ -226,6 +232,45 @@ class OutcomeConstraintTest(TestCase):
         )
         self.assertEqual(oc3.bound, 0.0)
         self.assertTrue(oc3.relative)
+
+        oc4 = OutcomeConstraint(
+            expression="latency estimate - p95 <= 0.95 * baseline",
+            metric_name_to_signature={"latency estimate - p95": "latency_p95"},
+        )
+        self.assertEqual(oc4.metric_names, ["latency estimate - p95"])
+        self.assertEqual(oc4.bound, -5.0)
+        self.assertTrue(oc4.relative)
+
+    def test_baseline_in_metric_name(self) -> None:
+        for name in ("baseline_latency", "model.baseline", "latency vs baseline"):
+            for rhs, bound, relative in (
+                ("10", 10.0, False),
+                ("0.95 * baseline", -5.0, True),
+                ("0 * baseline", -100.0, True),
+            ):
+                with self.subTest(name=name, rhs=rhs):
+                    constraint = OutcomeConstraint(
+                        expression=f"{name} <= {rhs}",
+                        metric_name_to_signature={name: name},
+                    )
+                    self.assertEqual(constraint.metric_names, [name])
+                    self.assertEqual(constraint.op, ComparisonOp.LEQ)
+                    self.assertEqual(constraint.bound, bound)
+                    self.assertEqual(constraint.relative, relative)
+
+    def test_metric_name_to_weight(self) -> None:
+        """metric_name_to_weight maps metric names (not signatures) to weights."""
+        single = OutcomeConstraint(
+            expression="cost <= 5",
+            metric_name_to_signature={"cost": "canonical_cost"},
+        )
+        self.assertEqual(single.metric_name_to_weight, {"cost": 1.0})
+
+        weighted = OutcomeConstraint(
+            expression="2 * cost - 0.5 * latency <= 10",
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        self.assertEqual(weighted.metric_name_to_weight, {"cost": 2.0, "latency": -0.5})
 
 
 class ObjectiveThresholdTest(TestCase):
@@ -371,7 +416,7 @@ class ScalarizedOutcomeConstraintTest(TestCase):
             ]
             self.assertTrue(len(deprecation_warnings) > 0)
 
-        self.assertEqual(soc.weights, self.weights)
+        self.assertEqual([w for _, w in soc.metric_weights], self.weights)
         self.assertEqual(sorted(soc.metric_names), ["m1", "m2", "m3"])
         self.assertEqual(soc.op, ComparisonOp.GEQ)
         self.assertEqual(soc.bound, 0.0)
@@ -384,13 +429,19 @@ class ScalarizedOutcomeConstraintTest(TestCase):
                 op=ComparisonOp.LEQ,
                 bound=0,
             )
-        self.assertEqual(soc.weights, [0.5, 0.5])
+        self.assertEqual([w for _, w in soc.metric_weights], [0.5, 0.5])
 
     def test_WeightMismatchRaises(self) -> None:
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "Length of weights"):
             ScalarizedOutcomeConstraint(
                 metrics=self.metrics,
                 weights=[0.2, 0.8],
+                op=ComparisonOp.LEQ,
+                bound=0,
+            )
+        with self.assertRaisesRegex(UserInputError, "At least one metric is required"):
+            ScalarizedOutcomeConstraint(
+                metrics=[],
                 op=ComparisonOp.LEQ,
                 bound=0,
             )
@@ -434,8 +485,8 @@ class ScalarizedOutcomeConstraintTest(TestCase):
         cloned = soc.clone()
         self.assertEqual(soc, cloned)
         self.assertIsNot(soc, cloned)
-        self.assertIsInstance(cloned, ScalarizedOutcomeConstraint)
-        self.assertEqual(cloned.weights, self.weights)
+        self.assertIs(type(cloned), OutcomeConstraint)
+        self.assertEqual([w for _, w in cloned.metric_weights], self.weights)
 
     def test_Repr(self) -> None:
         with warnings.catch_warnings(record=True):
@@ -447,7 +498,7 @@ class ScalarizedOutcomeConstraintTest(TestCase):
                 bound=0,
             )
         repr_str = str(soc)
-        self.assertTrue(repr_str.startswith("ScalarizedOutcomeConstraint("))
+        self.assertTrue(repr_str.startswith("OutcomeConstraint("))
         self.assertIn(">=", repr_str)
 
     def test_IsInstance(self) -> None:
@@ -459,5 +510,4 @@ class ScalarizedOutcomeConstraintTest(TestCase):
                 op=ComparisonOp.GEQ,
                 bound=0,
             )
-        self.assertIsInstance(soc, OutcomeConstraint)
-        self.assertIsInstance(soc, ScalarizedOutcomeConstraint)
+        self.assertIs(type(soc), OutcomeConstraint)

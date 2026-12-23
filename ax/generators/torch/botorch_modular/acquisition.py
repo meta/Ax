@@ -11,7 +11,8 @@ References
 
 .. [Daulton2026bonsai]
     S. Daulton, D. Eriksson, M. Balandat, and E. Bakshy. BONSAI: Bayesian
-    Optimization with Natural Simplicity and Interpretability. ArXiv, 2026.
+    Optimization with Natural Simplicity and Interpretability. Advances in Neural
+    Information Processing Systems 39 (NeurIPS), 2026.
 """
 
 from __future__ import annotations
@@ -309,6 +310,7 @@ class Acquisition(Base):
         """
         if not (
             torch_opt_config.is_moo
+            and not torch_opt_config.use_learned_objective
             and (
                 self._objective_thresholds is None
                 or self._objective_thresholds.isnan().any()
@@ -380,7 +382,7 @@ class Acquisition(Base):
         ) and ("pref_model" in botorch_acqf_options or model.num_outputs == 1):
             input_constructor = get_acqf_input_constructor(botorch_acqf_class)
             acqf_inputs = input_constructor(model=model, **botorch_acqf_options)
-            return botorch_acqf_class(**acqf_inputs)  # pyre-ignore [45]
+            return botorch_acqf_class(**acqf_inputs)
 
         objective, posterior_transform = self.get_botorch_objective_and_transform(
             botorch_acqf_class=botorch_acqf_class,
@@ -450,7 +452,7 @@ class Acquisition(Base):
             bounds=self.search_space_digest.bounds,
             **{k: v for k, v in input_constructor_kwargs.items() if v is not None},
         )
-        return botorch_acqf_class(**acqf_inputs)  # pyre-ignore [45]
+        return botorch_acqf_class(**acqf_inputs)
 
     @property
     def botorch_acqf_class(self) -> type[AcquisitionFunction]:
@@ -541,6 +543,7 @@ class Acquisition(Base):
             # Otherwise, use direct selection mode.
             num_samples_attr = getattr(sampling_strategy, "num_samples", None)
             num_samples: int | None = (
+                # pyrefly: ignore [bad-argument-type]
                 int(num_samples_attr) if num_samples_attr is not None else None
             )
 
@@ -753,9 +756,13 @@ class Acquisition(Base):
 
             # Special handling for search spaces with a large number of choices
             if optimizer == "optimize_acqf_discrete_local_search":
+                # Index by feature position; mk_discrete_choices may append
+                # fixed-feature keys out of insertion order via dict merge.
                 discrete_choices = [
-                    torch.tensor(c, device=self.device, dtype=self.dtype)
-                    for c in discrete_choices.values()
+                    torch.tensor(
+                        discrete_choices[i], device=self.device, dtype=self.dtype
+                    )
+                    for i in range(len(discrete_choices))
                 ]
                 candidates, acqf_values = optimize_acqf_discrete_local_search(
                     acq_function=self.acqf,
@@ -864,12 +871,14 @@ class Acquisition(Base):
                     self.acqf, MultiOutputAcquisitionFunctionWrapper
                 )
                 candidates, acqf_values = optimize_with_nsgaii(
+                    # pyrefly: ignore [bad-argument-type]
                     acq_function=self.acqf,
                     bounds=bounds,
                     q=n,
                     fixed_features=fixed_features,
                     inequality_constraints=inequality_constraints,
                     num_objectives=len(acqf.acqfs),
+                    # pyrefly: ignore [bad-argument-type]
                     discrete_choices=discrete_choices if discrete_choices else None,
                     post_processing_func=rounding_func,
                     **optimizer_options_with_defaults,
@@ -913,6 +922,7 @@ class Acquisition(Base):
         )
 
         n_candidates = candidates.shape[0]
+        # pyrefly: ignore [bad-return]
         return candidates, acqf_values, arm_weights[:n_candidates] * n_candidates / n
 
     def evaluate(self, X: Tensor) -> Tensor:
@@ -928,6 +938,7 @@ class Acquisition(Base):
             model and input `X`.
         """
         if isinstance(self.acqf, qKnowledgeGradient):
+            # pyrefly: ignore [bad-argument-count, unexpected-keyword]
             return self.acqf.evaluate(X=X)
         else:
             # NOTE: `AcquisitionFunction.__call__` calls `forward`,

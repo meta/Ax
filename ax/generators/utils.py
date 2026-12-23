@@ -119,11 +119,14 @@ def rejection_sample(
 
     while points.shape[0] < n and attempted_draws < max_draws:
         # _gen_unconstrained returns points including fixed features.
-        # pyre-ignore[28]: Unexpected keyword argument to anonymous call.
         point = gen_unconstrained(
+            # pyrefly: ignore [bad-argument-count, unexpected-keyword]
             n=1,
+            # pyrefly: ignore [unexpected-keyword]
             d=d,
+            # pyrefly: ignore [unexpected-keyword]
             tunable_feature_indices=tunable_feature_indices,
+            # pyrefly: ignore [unexpected-keyword]
             fixed_features=fixed_features,
         )[0]
 
@@ -382,6 +385,7 @@ def best_observed_point(
         fixed_features=fixed_features,
         options=options,
     )
+    # pyrefly: ignore [bad-return]
     return None if best_point_and_value is None else best_point_and_value[0]
 
 
@@ -449,9 +453,13 @@ def best_in_sample_point(
     # Parse options
     if options is None:
         options = {}
+    # pyrefly: ignore [bad-assignment]
     method: str = options.get("best_point_method", "max_utility")
+    # pyrefly: ignore [bad-assignment]
     B: float | None = options.get("utility_baseline", None)
+    # pyrefly: ignore [bad-assignment]
     threshold: float = options.get("probability_threshold", 0.95)
+    # pyrefly: ignore [bad-assignment]
     nsamp: int = options.get("feasibility_mc_samples", 10000)
     # Get points observed for all objective and constraint outcomes
     if objective_weights is None:
@@ -478,6 +486,7 @@ def best_in_sample_point(
     if isinstance(Xs[0], torch.Tensor):
         X_obs = assert_is_instance(X_obs, torch.Tensor).detach().clone()
     # (n_feasible x n_outcomes), (n_feasible x n_outcomes x n_outcomes)
+    # pyrefly: ignore [bad-argument-type]
     f, cov = as_array(model.predict(X_obs))
     # (n_outcomes,) x (n_outcomes, n_feasible) => (n_feasible,)
     obj = objective_weights_np @ f.transpose()
@@ -508,6 +517,7 @@ def best_in_sample_point(
     if utility[i] == -np.inf:
         return None
     else:
+        # pyrefly: ignore [bad-return]
         return X_obs[i, :], utility[i]
 
 
@@ -643,7 +653,10 @@ def mk_discrete_choices(
             **discrete_choices,
             **{k: [v] for k, v in fixed_features.items()},
         }
-    return discrete_choices
+    # Callers that iterate .values() positionally (e.g. local search)
+    # expect ascending feature-index order; dict merge can append keys
+    # out of order when continuous params are fixed.
+    return dict(sorted(discrete_choices.items()))
 
 
 def enumerate_discrete_combinations(

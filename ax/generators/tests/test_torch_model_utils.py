@@ -17,6 +17,7 @@ from botorch.models.deterministic import GenericDeterministicModel
 from botorch.models.model import ModelList
 from botorch.models.model_list_gp_regression import ModelListGP
 from botorch.models.multitask import MultiTaskGP
+from pyre_extensions import assert_is_instance
 from torch import Tensor
 
 
@@ -71,6 +72,7 @@ class SubsetModelTest(TestCase):
         self.assertTrue(torch.equal(obj_weights_sub, torch.tensor([[1.0]])))
         # pyre-fixme[16]: Optional type has no attribute `__getitem__`.
         self.assertTrue(torch.equal(ocs_sub[0], torch.tensor([[1.0]])))
+        # pyrefly: ignore [unsupported-operation]
         self.assertTrue(torch.equal(ocs_sub[1], torch.tensor([1.0])))
         self.assertTrue(torch.equal(subset_model_results.indices, torch.tensor([0])))
 
@@ -158,7 +160,6 @@ class SubsetModelTestMultiTask(TestCase):
         # pyre-fixme[29]: `Union[(self: TensorBase, indices: Union[None, slice[Any, A...
         self.assertIsInstance(models[1], SingleTaskGP)
         # check that second model is the second output of m2
-        # pyre-fixme[29]: `Union[(self: TensorBase, indices: Union[None, slice[Any, A...
         self.assertTrue(torch.equal(models[1].train_targets, m2.train_targets[1]))
 
     def test_nested_model_list_gp(self) -> None:
@@ -181,11 +182,7 @@ class SubsetModelTestMultiTask(TestCase):
         obj_weights[0, 0] = 1
         obj_weights[0, 2] = 1
         subset_model_results = subset_model(model, obj_weights)
-        models = subset_model_results.model.models
-        # pyre-fixme[6]: For 1st argument expected
-        #  `pyre_extensions.PyreReadOnly[Sized]` but got `Union[Tensor, Module]`.
+        models = assert_is_instance(subset_model_results.model, ModelListGP).models
         self.assertEqual(len(models), 2)
-        # pyre-fixme[29]: `Union[(self: TensorBase, indices: Union[None, slice[Any, A...
         self.assertIs(models[0], m1)
-        # pyre-fixme[29]: `Union[(self: TensorBase, indices: Union[None, slice[Any, A...
         self.assertIs(models[1], m2b)

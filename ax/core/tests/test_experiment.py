@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from time import sleep
 from unittest.mock import MagicMock, patch
@@ -153,6 +152,7 @@ class ExperimentTest(TestCase):
 
     def test_experiment_name(self) -> None:
         self.assertTrue(self.experiment.has_name)
+        # pyrefly: ignore [bad-argument-type]
         self.experiment.name = None
         self.assertFalse(self.experiment.has_name)
         with self.assertRaises(ValueError):
@@ -490,7 +490,9 @@ class ExperimentTest(TestCase):
             # Verify "w" exists in the arm parameters
             self.assertIn("w", arm.parameters)
             w_value = arm.parameters["w"]
+            # pyrefly: ignore [unsupported-operation]
             # Compute expected derived value
+            # pyrefly: ignore [unsupported-operation]
             expected_d_value = 2.0 * w_value + 1.0
             # The derived parameter value should be computed correctly
             self.assertEqual(
@@ -570,16 +572,20 @@ class ExperimentTest(TestCase):
             self.experiment.optimization_config = new_opt_config
 
     def test_status_quo_setter(self) -> None:
+        # pyrefly: ignore [missing-attribute]
         sq_parameters = self.experiment.status_quo.parameters
 
         # Verify normal update when no trials exist
         sq_parameters["w"] = 3.5
         self.experiment.status_quo = Arm(sq_parameters)
+        # pyrefly: ignore [missing-attribute]
         self.assertEqual(self.experiment.status_quo.parameters["w"], 3.5)
+        # pyrefly: ignore [missing-attribute]
         self.assertEqual(self.experiment.status_quo.name, "status_quo_e0")
 
         # Verify all None values
         self.experiment.status_quo = Arm(dict.fromkeys(sq_parameters))
+        # pyrefly: ignore [missing-attribute]
         self.assertIsNone(self.experiment.status_quo.parameters["w"])
 
         # Switch back to sq with values
@@ -617,10 +623,12 @@ class ExperimentTest(TestCase):
         )
 
         # Verify status_quo wasn't changed
+        # pyrefly: ignore [missing-attribute]
         self.assertEqual(self.experiment.status_quo.parameters["w"], 3.5)
 
     def test_register_arm(self) -> None:
         # Create a new arm, register on experiment
+        # pyrefly: ignore [missing-attribute]
         parameters = self.experiment.status_quo.parameters
         parameters["w"] = 3.5
         arm = Arm(name="my_arm_name", parameters=parameters)
@@ -1238,6 +1246,7 @@ class ExperimentTest(TestCase):
         self.assertEqual(type(self.experiment.trials[trial_index]), Trial)
         self.assertEqual(
             "arm1",
+            # pyrefly: ignore [missing-attribute]
             self.experiment.trials[trial_index].arm.name,
         )
 
@@ -1256,7 +1265,7 @@ class ExperimentTest(TestCase):
         )
         self.assertEqual(exp._metrics_by_class(), {Metric: [m]})
 
-    @patch(  # pyre-ignore[56]: Cannot infer function type
+    @patch(
         # No-op mock just to record calls to `bulk_fetch_experiment_data`.
         f"{BraninMetric.__module__}.BraninMetric.bulk_fetch_experiment_data",
         side_effect=BraninMetric(
@@ -1291,6 +1300,7 @@ class ExperimentTest(TestCase):
             mock_bulk_fetch_experiment_data.reset_mock()
             # pyre-fixme[16]: Optional type has no attribute `mark_completed`.
             exp.trials.get(0).mark_completed()
+            # pyrefly: ignore [missing-attribute]
             exp.trials.get(1).mark_completed()
             dat = exp.fetch_data()
             # `bulk_fetch_experiment_data` should be called N=number of trials times.
@@ -1360,6 +1370,7 @@ class ExperimentTest(TestCase):
         for _, trial in old_experiment.trials.items():
             trial._run_metadata = DUMMY_RUN_METADATA
         # name one arm to test name-preserving logic.
+        # pyrefly: ignore [missing-attribute]
         old_experiment.trials[0].arm._name = DUMMY_ARM_NAME
         new_experiment.warm_start_from_old_experiment(
             old_experiment=old_experiment,
@@ -1372,6 +1383,7 @@ class ExperimentTest(TestCase):
             # pyre-fixme[16]: `BaseTrial` has no attribute `arm`.
             old_arm = old_experiment.trials[i_old_trial].arm
             self.assertEqual(
+                # pyrefly: ignore [missing-attribute]
                 trial.arm.parameters,
                 old_arm.parameters,
             )
@@ -1383,10 +1395,13 @@ class ExperimentTest(TestCase):
 
             # Check naming logic.
             if idx == 0:
+                # pyrefly: ignore [missing-attribute]
                 self.assertEqual(trial.arm.name, DUMMY_ARM_NAME)
             else:
                 self.assertEqual(
-                    trial.arm.name, f"{old_arm.name}_{old_experiment.name}"
+                    # pyrefly: ignore [missing-attribute]
+                    trial.arm.name,
+                    f"{old_arm.name}_{old_experiment.name}",
                 )
 
         # Check that the data was attached for correct trials
@@ -1696,15 +1711,47 @@ class ExperimentTest(TestCase):
         self.assertEqual(goal_by_name["metric_a"], "maximize")
         self.assertEqual(goal_by_name["metric_b"], "minimize")
 
+    def test_metric_config_summary_df_scalarized_constraint(self) -> None:
+        """Scalarized constraints mark every component metric with the expression."""
+        expr = "2 * m1 + m2 <= 10"
+        experiment = Experiment(
+            search_space=get_search_space(),
+            optimization_config=OptimizationConfig(
+                objective=Objective(
+                    expression="obj",
+                    metric_name_to_signature={"obj": "obj"},
+                ),
+                outcome_constraints=[
+                    OutcomeConstraint(
+                        expression=expr,
+                        metric_name_to_signature={"m1": "m1", "m2": "m2"},
+                    )
+                ],
+            ),
+            tracking_metrics=[
+                Metric(name="obj", lower_is_better=False),
+                Metric(name="m1"),
+                Metric(name="m2"),
+            ],
+        )
+        df = experiment.metric_config_summary_df
+        goal_by_name = dict(zip(df["Name"], df["Goal"]))
+        bound_by_name = dict(zip(df["Name"], df["Bound"]))
+        for name in ("m1", "m2"):
+            self.assertEqual(goal_by_name[name], "constrain")
+            self.assertEqual(bound_by_name[name], expr)
+
     def test_arms_by_signature_for_deduplication(self) -> None:
         experiment = self.experiment
         trial = experiment.new_trial()
         arm = Arm({"w": 1, "x": 2, "y": "foo", "z": True})
         trial.add_arm(arm)
         expected_with_failed = {
+            # pyrefly: ignore [missing-attribute]
             experiment.status_quo.signature: experiment.status_quo,
         }
         expected_with_other = {
+            # pyrefly: ignore [missing-attribute]
             experiment.status_quo.signature: experiment.status_quo,
             arm.signature: arm,
         }
@@ -2358,6 +2405,7 @@ class ExperimentWithMapDataTest(TestCase):
             self.assertEqual(
                 # pyre-fixme[16]: `BaseTrial` has no attribute `arm`.
                 trial.arm.parameters,
+                # pyrefly: ignore [missing-attribute]
                 old_experiment.trials[i_old_trial].arm.parameters,
             )
             self.assertRegex(

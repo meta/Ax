@@ -3,8 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
-
 
 import numpy as np
 import pandas as pd
@@ -34,6 +32,7 @@ class TestRegressionAnalysis(TestCase):
         )
 
         experiment.attach_data(Data(df=df))
+        # pyrefly: ignore [bad-instantiation]
         ra = RegressionAnalysis(prob_threshold=0.90)
         card = ra.compute(experiment=experiment, generation_strategy=None)
         self.assertEqual(card.name, "RegressionAnalysis")
@@ -54,6 +53,7 @@ class TestRegressionAnalysis(TestCase):
             }
         )
         experiment.attach_data(Data(df=df))
+        # pyrefly: ignore [bad-instantiation]
         ra = RegressionAnalysis(prob_threshold=0.90)
         card = ra.compute(experiment=experiment, generation_strategy=None)
         self.assertEqual(card.name, "RegressionAnalysis")

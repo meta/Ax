@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -190,6 +189,7 @@ class RegistryBundle(RegistryBundleBase):
             json_decoder_registry=json_decoder_registry,
             json_class_decoder_registry=json_class_decoder_registry,
         )
+        # pyrefly: ignore [not-callable]
         self._sqa_config = SQAConfig(
             json_encoder_registry={**self.encoder_registry, **CORE_ENCODER_REGISTRY},
             json_decoder_registry={**self.decoder_registry, **CORE_DECODER_REGISTRY},
@@ -199,7 +199,9 @@ class RegistryBundle(RegistryBundleBase):
             json_class_decoder_registry=self.class_decoder_registry,
         )
 
+        # pyrefly: ignore [not-callable]
         self._encoder = Encoder(self._sqa_config)
+        # pyrefly: ignore [not-callable]
         self._decoder = Decoder(self._sqa_config)
 
     @cached_property

@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import warnings
 
@@ -182,7 +181,7 @@ class ObjectiveTest(TestCase):
         self.assertEqual(self.objective.get_unconstrainable_metric_names(), ["m1"])
         self.assertEqual(
             self.multi_objective.get_unconstrainable_metric_names(),
-            ["m1", "m2", "m3"],
+            [],
         )
 
     def test_DeprecatedProperties(self) -> None:

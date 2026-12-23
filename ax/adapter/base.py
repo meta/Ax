@@ -89,7 +89,6 @@ class Adapter:
     specification.
     """
 
-    # pyre-ignore[13]: Initialized in _set_and_filter_training_data, called
     # from __init__. Pyre can't trace through method calls.
     _training_data: ExperimentData
 
@@ -488,6 +487,7 @@ class Adapter:
                 # `sort_values=True` at construction time, so we can always
                 # sort here. Values are guaranteed numeric by the gate above,
                 # hence sortable.
+                # pyrefly: ignore [bad-argument-type]
                 p.set_values(sorted(cast(list[float], [*p.values, *extra_values])))
         # Remove parameter constraints from the model space.
         self._model_space.set_parameter_constraints([])
@@ -898,6 +898,11 @@ class Adapter:
         if search_space is None:
             search_space = self._search_space
         orig_search_space = search_space.clone()
+        orig_optimization_config = (
+            optimization_config
+            if optimization_config is not None
+            else self._optimization_config
+        )
         base_gen_args = self._get_transformed_gen_args(
             search_space=search_space,
             optimization_config=optimization_config,
@@ -969,8 +974,8 @@ class Adapter:
         # on generator runs, as part of the upcoming storage refactor.
         optimization_config = (
             None
-            if (immutable or (base_gen_args.optimization_config is None))
-            else base_gen_args.optimization_config.clone_with_args(
+            if (immutable or (orig_optimization_config is None))
+            else orig_optimization_config.clone_with_args(
                 pruning_target_parameterization=None
             )
         )
@@ -1232,6 +1237,7 @@ def gen_arms(
         arms.append(arm)
         if of.metadata:
             candidate_metadata[arm.signature] = of.metadata
+    # pyrefly: ignore [bad-return]
     return arms, candidate_metadata or None  # None if empty cand. metadata.
 
 
@@ -1291,6 +1297,7 @@ def _combine_multiple_status_quo_observations(
     partial_obs = [
         max(
             status_quo_observations,
+            # pyrefly: ignore [unsupported-operation]
             key=lambda obs: obs.features.metadata[MAP_KEY],
         )
     ]
@@ -1317,6 +1324,7 @@ def _combine_multiple_status_quo_observations(
         partial_obs.append(
             max(
                 obs_w_lookup_metric,
+                # pyrefly: ignore [unsupported-operation]
                 key=lambda obs: obs.features.metadata[MAP_KEY],
             )
         )

@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from unittest.mock import patch
 
@@ -54,6 +53,7 @@ class TestTransferLearningAnalysis(TestCase):
         """When no experiment_type is set and no experiment_types provided,
         return PASS."""
         experiment = _make_experiment(["x1", "x2"], experiment_type=None)
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         card = analysis.compute(experiment=experiment)
         self.assertEqual(card.get_status(), HealthcheckStatus.PASS)
@@ -63,6 +63,7 @@ class TestTransferLearningAnalysis(TestCase):
     @patch(_MOCK_TARGET, return_value={})
     def test_no_candidates_returns_pass(self, mock_identify: object) -> None:
         experiment = _make_experiment(["x1", "x2"], experiment_type="my_type")
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         card = analysis.compute(experiment=experiment)
         self.assertEqual(card.get_status(), HealthcheckStatus.PASS)
@@ -79,6 +80,7 @@ class TestTransferLearningAnalysis(TestCase):
                 overlap_parameters=["x1", "x2", "x3", "x4"],
             ),
         }
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         card = analysis.compute(experiment=experiment)
         self.assertEqual(card.get_status(), HealthcheckStatus.WARNING)
@@ -110,6 +112,7 @@ class TestTransferLearningAnalysis(TestCase):
                 overlap_parameters=["x1"],
             ),
         }
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         card = analysis.compute(experiment=experiment)
         self.assertEqual(card.get_status(), HealthcheckStatus.WARNING)
@@ -136,6 +139,7 @@ class TestTransferLearningAnalysis(TestCase):
                 overlap_parameters=["x1"],
             ),
         }
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         card = analysis.compute(experiment=experiment)
         self.assertEqual(card.df.iloc[0]["Overlap (%)"], 33.3)
@@ -150,11 +154,13 @@ class TestTransferLearningAnalysis(TestCase):
                 overlap_parameters=["gamma", "alpha", "delta"],
             ),
         }
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         card = analysis.compute(experiment=experiment)
         self.assertEqual(card.df.iloc[0]["Parameters"], "alpha, delta, gamma")
 
     def test_requires_experiment(self) -> None:
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         with self.assertRaises(UserInputError):
             analysis.compute(experiment=None)
@@ -164,6 +170,7 @@ class TestTransferLearningAnalysis(TestCase):
         """Verify that experiment.name is forwarded to
         identify_transferable_experiments so it can filter the target out."""
         experiment = _make_experiment(["x1", "x2", "x3"], experiment_type="my_type")
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         analysis.compute(experiment=experiment)
         mock_identify.assert_called_once()  # pyre-ignore[16]
@@ -184,6 +191,7 @@ class TestTransferLearningAnalysis(TestCase):
                 overlap_parameters=["x1", "x2", "x3"],
             ),
         }
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis(
             create_diff_paste_callable=_dummy_create_diff_paste,
         )
@@ -213,6 +221,7 @@ class TestTransferLearningAnalysis(TestCase):
             captured_args.append((before, after, title))
             return "https://example.com/diff"
 
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis(
             create_diff_paste_callable=_capture_callable,
         )
@@ -243,6 +252,7 @@ class TestTransferLearningAnalysis(TestCase):
                 overlap_parameters=["x1", "x2"],
             ),
         }
+        # pyrefly: ignore [bad-instantiation]
         analysis = TransferLearningAnalysis()
         card = analysis.compute(experiment=experiment)
         self.assertIn("Parameters", card.df.columns)

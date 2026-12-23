@@ -32,7 +32,6 @@ from ax.plot.helper import (
 
 
 # type aliases
-# pyre-fixme[24]: Generic type `np.ndarray` expects 2 type parameters.
 ContourPredictions = tuple[
     PlotData, np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, bool]
 ]
@@ -100,11 +99,8 @@ def _get_contour_predictions(
 
     mu, cov = model.predict(param_grid_obsf)
 
-    f_plt = mu[metric]
-    sd_plt = np.sqrt(cov[metric][metric])
-    # pyre-fixme[7]: Expected `Tuple[PlotData, np.ndarray, np.ndarray, np.ndarray,
-    #  np.ndarray, Dict[str, bool]]` but got `Tuple[PlotData, typing.List[float],
-    #  typing.Any, np.ndarray, np.ndarray, Dict[str, bool]]`.
+    f_plt = np.array(mu[metric])
+    sd_plt = np.sqrt(np.array(cov[metric][metric]))
     return plot_data, f_plt, sd_plt, grid_x, grid_y, scales
 
 
@@ -492,6 +488,7 @@ def interact_contour_plotly(
             "ticksuffix": "%" if rel else "",
             "tickfont": {"size": 8},
         },
+        # pyrefly: ignore [bad-argument-type]
         "colorscale": [(i / (len(f_scale) - 1), rgb(v)) for i, v in enumerate(f_scale)],
         "xaxis": "x",
         "yaxis": "y",
@@ -583,7 +580,13 @@ def interact_contour_plotly(
         xbutton_data_args = {"x": [], "y": [], "z": []}
         for yvar in param_names:
             res = relativize_data(
-                f_dict[xvar][yvar], sd_dict[xvar][yvar], rel, arm_data, metric
+                # pyrefly: ignore [bad-argument-type]
+                f_dict[xvar][yvar],
+                # pyrefly: ignore [bad-argument-type]
+                sd_dict[xvar][yvar],
+                rel,
+                arm_data,
+                metric,
             )
             f_final = res[0]
             sd_final = res[1]
@@ -627,7 +630,9 @@ def interact_contour_plotly(
             {
                 "xaxis.title": short_name(xvar),
                 "xaxis2.title": short_name(xvar),
+                # pyrefly: ignore [bad-argument-type]
                 "xaxis.range": axis_range(grid_dict[xvar], is_log_dict[xvar]),
+                # pyrefly: ignore [bad-argument-type]
                 "xaxis2.range": axis_range(grid_dict[xvar], is_log_dict[xvar]),
                 "xaxis.type": "log" if is_log_dict[xvar] else "linear",
                 "xaxis2.type": "log" if is_log_dict[xvar] else "linear",
@@ -652,10 +657,14 @@ def interact_contour_plotly(
                     {
                         "yaxis.title": short_name(y_param),
                         "yaxis.range": axis_range(
-                            grid_dict[y_param], is_log_dict[y_param]
+                            # pyrefly: ignore [bad-argument-type]
+                            grid_dict[y_param],
+                            is_log_dict[y_param],
                         ),
                         "yaxis2.range": axis_range(
-                            grid_dict[y_param], is_log_dict[y_param]
+                            # pyrefly: ignore [bad-argument-type]
+                            grid_dict[y_param],
+                            is_log_dict[y_param],
                         ),
                         "yaxis.type": "log" if is_log_dict[y_param] else "linear",
                         "yaxis2.type": "log" if is_log_dict[y_param] else "linear",
@@ -679,7 +688,9 @@ def interact_contour_plotly(
 
     for yvar_idx, yvar in enumerate(param_names):
         cur_visible = yvar_idx == 1
+        # pyrefly: ignore [bad-index]
         f_start = xbuttons[0]["args"][0]["z"][trace_cnt * yvar_idx]
+        # pyrefly: ignore [bad-index]
         sd_start = xbuttons[0]["args"][0]["z"][trace_cnt * yvar_idx + 1]
 
         # create traces
@@ -731,7 +742,9 @@ def interact_contour_plotly(
         }
 
         for key in base_in_sample_arm_config.keys():
+            # pyrefly: ignore [bad-assignment]
             f_in_sample_arm_trace[key] = base_in_sample_arm_config[key]
+            # pyrefly: ignore [unsupported-operation]
             sd_in_sample_arm_trace[key] = base_in_sample_arm_config[key]
 
         traces += [f_trace, sd_trace, f_in_sample_arm_trace, sd_in_sample_arm_trace]
@@ -784,7 +797,9 @@ def interact_contour_plotly(
     # Initially visible yvar
     yvar = param_names[1]
 
+    # pyrefly: ignore [bad-argument-type]
     xrange = axis_range(grid_dict[xvar], is_log_dict[xvar])
+    # pyrefly: ignore [bad-argument-type]
     yrange = axis_range(grid_dict[yvar], is_log_dict[yvar])
 
     xtype = "log" if is_log_dict[xvar] else "linear"

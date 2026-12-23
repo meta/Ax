@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from unittest.mock import Mock, patch, PropertyMock
 
@@ -107,7 +106,9 @@ class ObservationsTest(TestCase):
         new_obsf = ObservationFeatures(
             parameters=new_parameters,
             trial_index=4,
+            # pyrefly: ignore [bad-argument-type]
             start_time=pd.Timestamp("2005-02-25"),
+            # pyrefly: ignore [bad-argument-type]
             end_time=pd.Timestamp("2005-02-26"),
         )
         obsf.update_features(new_obsf)
@@ -775,7 +776,6 @@ class ObservationsTest(TestCase):
             self.assertTrue(
                 np.array_equal(
                     obs.data.means,
-                    # pyre-ignore[6]: numpy stubs type mismatch.
                     assert_is_instance(obs_truth["means"][i], np.ndarray),
                 )
             )

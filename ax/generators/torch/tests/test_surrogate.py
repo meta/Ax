@@ -280,6 +280,7 @@ class SurrogateInputConstructorsTest(TestCase):
                 dataset=dataset,
             )
             transform = assert_is_instance(transform, Normalize)
+            # pyrefly: ignore [not-callable]
             self.assertEqual(transform.indices.tolist(), [0])
             self.assertEqual(transform.bounds.tolist(), [[1.0], [5.0]])
 
@@ -411,10 +412,8 @@ class SurrogateTest(TestCase):
             fixed_features=self.fixed_features,
         )
         self.ds2 = SupervisedDataset(
-            # pyre-fixme[6]: For 1st argument expected `Union[BotorchContainer,
             #  Tensor]` but got `int`.
             X=2 * self.Xs,
-            # pyre-fixme[6]: For 2nd argument expected `Union[BotorchContainer,
             #  Tensor]` but got `int`.
             Y=2 * self.Ys,
             feature_names=self.feature_names,
@@ -436,6 +435,7 @@ class SurrogateTest(TestCase):
             outcome_transform_classes: list[type[OutcomeTransform]] = [Standardize]
             outcome_transform_options = {"Standardize": {"m": n_outcomes}}
         else:
+            # pyrefly: ignore [bad-assignment]
             outcome_transform_classes = None
             outcome_transform_options = {}
 
@@ -531,39 +531,53 @@ class SurrogateTest(TestCase):
         models = assert_is_instance(surrogate.model.models, ModuleList)
 
         model1_old_lengtscale = (
+            # pyrefly: ignore [missing-attribute]
             models[1].covar_module.base_kernel.lengthscale.detach().clone()
         )
         # Change the lengthscales of one model and make sure the other isn't changed
+        # pyrefly: ignore [missing-attribute]
         models[0].covar_module.base_kernel.lengthscale += 1
         self.assertAllClose(
             model1_old_lengtscale,
+            # pyrefly: ignore [missing-attribute]
             models[1].covar_module.base_kernel.lengthscale,
         )
         # Test the same thing with the likelihood noise constraint
+        # pyrefly: ignore [missing-attribute]
         models[0].likelihood.noise_covar.raw_noise_constraint.lower_bound.fill_(1e-4)
         self.assertEqual(
-            models[0].likelihood.noise_covar.raw_noise_constraint.lower_bound, 1e-4
+            # pyrefly: ignore [missing-attribute]
+            models[0].likelihood.noise_covar.raw_noise_constraint.lower_bound,
+            1e-4,
         )
         self.assertEqual(
-            models[1].likelihood.noise_covar.raw_noise_constraint.lower_bound, 1e-3
+            # pyrefly: ignore [missing-attribute]
+            models[1].likelihood.noise_covar.raw_noise_constraint.lower_bound,
+            1e-3,
         )
         # Check input transform
 
         # bounds will be taken from the search space digest
         self.assertAllClose(
+            # pyrefly: ignore [missing-attribute]
             models[0].input_transform.offset,
             torch.tensor([[0, 1, 2]], **self.tkwargs),
         )
         self.assertAllClose(
+            # pyrefly: ignore [missing-attribute]
             models[1].input_transform.offset,
             torch.tensor([[0, 1, 2]], **self.tkwargs),
         )
         # Check outcome transform
         self.assertAllClose(
-            models[0].outcome_transform.means, torch.tensor([[3.5]], **self.tkwargs)
+            # pyrefly: ignore [missing-attribute]
+            models[0].outcome_transform.means,
+            torch.tensor([[3.5]], **self.tkwargs),
         )
         self.assertAllClose(
-            models[1].outcome_transform.means, torch.tensor([[7]], **self.tkwargs)
+            # pyrefly: ignore [missing-attribute]
+            models[1].outcome_transform.means,
+            torch.tensor([[7]], **self.tkwargs),
         )
 
     def test_botorch_transforms(self) -> None:
@@ -587,7 +601,6 @@ class SurrogateTest(TestCase):
         botorch_model = surrogate.model
         self.assertIsInstance(botorch_model.input_transform, Normalize)
         self.assertIsInstance(botorch_model.outcome_transform, Standardize)
-        # pyre-fixme[16]: Item `Tensor` of `Tensor | Module` has no attribute `_m`.
         self.assertEqual(botorch_model.outcome_transform._m, self.Ys.shape[-1])
 
         # Error handling if the model does not support transforms.
@@ -661,7 +674,9 @@ class SurrogateTest(TestCase):
         mock_fit.assert_called_once()
         mock_constructor.assert_called_once()
         key = tuple(self.training_data[0].outcome_names)
+        # pyrefly: ignore [bad-index]
         submodel = surrogate._submodels[key]
+        # pyrefly: ignore [bad-index]
         self.assertIs(surrogate._last_datasets[key], self.training_data[0])
         self.assertIs(surrogate._last_search_space_digest, search_space_digest)
 
@@ -674,6 +689,7 @@ class SurrogateTest(TestCase):
         mock_fit.assert_called_once()
         mock_constructor.assert_called_once()
         # Model is still the same object.
+        # pyrefly: ignore [bad-index]
         self.assertIs(submodel, surrogate._submodels[key])
 
         # Change the search space digest.
@@ -692,6 +708,7 @@ class SurrogateTest(TestCase):
         self.assertIn(
             "Discarding all previously trained models", mock_log.call_args[0][0]
         )
+        # pyrefly: ignore [bad-index]
         self.assertIsNot(submodel, surrogate._submodels[key])
         self.assertIs(surrogate._last_search_space_digest, search_space_digest)
 
@@ -758,7 +775,9 @@ class SurrogateTest(TestCase):
             # Cache the model & dataset as we would in `Surrogate.fit``.
             outcomes = self.training_data[0].outcome_names
             key = tuple(outcomes)
+            # pyrefly: ignore [unsupported-operation]
             surrogate._submodels[key] = model
+            # pyrefly: ignore [unsupported-operation]
             surrogate._last_datasets[key] = self.training_data[0]
             surrogate.metric_to_best_model_config[outcomes[0]] = (
                 surrogate.surrogate_spec.model_configs[0]
@@ -923,14 +942,12 @@ class SurrogateTest(TestCase):
         # pyre-fixme[6]: For 1st argument expected
         #  `pyre_extensions.PyreReadOnly[Sized]` but got `Union[Tensor, Module]`.
         self.assertEqual(len(submodels), 4)
-        # pyre-fixme[29]: `Union[(self: Tensor) -> Any, Tensor, Module]` is not a
         #  function.
         for m in submodels:
             self.assertIsInstance(m, SingleTaskGP)
         # pyre-fixme[29]: `Union[(self: TensorBase, indices: Union[None, slice[Any, A...
         self.assertIsInstance(surrogate.model.models[1].covar_module, ScaleKernel)
         self.assertIsInstance(
-            # pyre-fixme[29]: `Union[(self: TensorBase, indices: Union[None, slice[An...
             surrogate.model.models[1].covar_module.base_kernel,
             MaternKernel,
         )
@@ -1009,6 +1026,7 @@ class SurrogateTest(TestCase):
             # check that active_dims is set to omit task feature
             if remove_task_features:
                 self.assertTrue(
+                    # pyrefly: ignore [bad-argument-type]
                     torch.equal(covar_module.active_dims, torch.tensor([0, 1, 2]))
                 )
             else:
@@ -1055,6 +1073,7 @@ class SurrogateTest(TestCase):
 
             elif eval_criterion == "Log likelihood":
                 mock_diag_fn = mock_ll
+            # pyrefly: ignore [unbound-name]
             mock_diag_fn.side_effect = side_effect_dict[eval_criterion]
             mock_diag_fn.reset_mock()
             mock_in_sample_metric.reset_mock()
@@ -1176,7 +1195,7 @@ class SurrogateTest(TestCase):
                 covar_module = (
                     model.covar_module
                     if not isinstance(model, MultiTaskGP)
-                    else model.covar_module.kernels[0]
+                    else model.covar_module.kernels[0]  # pyrefly: ignore [bad-index]
                 )
 
                 self.assertIsInstance(
@@ -2273,16 +2292,23 @@ class SurrogateWithModelListTest(TestCase):
         for i in range(2):
             self.assertIsInstance(models[i].outcome_transform, Standardize)
             self.assertIsInstance(models[i].input_transform, Normalize)
+        # pyrefly: ignore [missing-attribute]
         self.assertEqual(models[0].outcome_transform.means.item(), 4.5)
+        # pyrefly: ignore [missing-attribute]
         self.assertEqual(models[1].outcome_transform.means.item(), 3.5)
         self.assertAlmostEqual(
-            models[0].outcome_transform.stdvs.item(), 1 / math.sqrt(2)
+            # pyrefly: ignore [missing-attribute]
+            models[0].outcome_transform.stdvs.item(),
+            1 / math.sqrt(2),
         )
         self.assertAlmostEqual(
-            models[1].outcome_transform.stdvs.item(), 1 / math.sqrt(2)
+            # pyrefly: ignore [missing-attribute]
+            models[1].outcome_transform.stdvs.item(),
+            1 / math.sqrt(2),
         )
         self.assertTrue(
             torch.allclose(
+                # pyrefly: ignore [missing-attribute]
                 models[0].input_transform.bounds,
                 models[1].input_transform.bounds + 1.0,  # pyre-ignore
             )

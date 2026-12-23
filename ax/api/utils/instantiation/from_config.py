@@ -6,6 +6,7 @@
 # pyre-strict
 
 
+from decimal import Context, Decimal, localcontext
 from typing import cast
 
 import numpy as np
@@ -18,6 +19,7 @@ from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
     FixedParameter,
+    MAX_VALUES_CHOICE_PARAM,
     Parameter,
     ParameterType as CoreParameterType,
     RangeParameter,
@@ -54,10 +56,32 @@ def parameter_from_config(
                     "step size."
                 )
 
+            step_count = (upper - lower) / step_size
+            # The choice count is the rounded step count plus the lower endpoint.
+            if step_count >= MAX_VALUES_CHOICE_PARAM - 0.5:
+                raise UserInputError(
+                    f"A stepped range supports at most {MAX_VALUES_CHOICE_PARAM} "
+                    "choices. Increase the step size or narrow the bounds."
+                )
+
+            indices = range(round(step_count) + 1)
+            parameter_type = _parameter_type_converter(config.parameter_type)
+            is_int = parameter_type == CoreParameterType.INT
+            values: list[TParamValue]
+            if is_int and lower == int(lower) and step_size == int(step_size):
+                int_lower, int_step = int(lower), int(step_size)
+                values = [int_lower + i * int_step for i in indices]
+            else:
+                d_lower, d_step = Decimal(str(lower)), Decimal(str(step_size))
+                convert = int if is_int else float
+                # Cover the decimal exponent span of finite floats (-324 to 308)
+                # plus the digits needed for multiplication by the step index.
+                with localcontext(Context(prec=650)):
+                    values = [convert(d_lower + i * d_step) for i in indices]
             return ChoiceParameter(
                 name=config.name,
-                parameter_type=_parameter_type_converter(config.parameter_type),
-                values=[*np.arange(lower, upper + step_size, step_size)],
+                parameter_type=parameter_type,
+                values=values,
                 is_ordered=True,
             )
 
@@ -93,6 +117,7 @@ def parameter_from_config(
             parameter_type=_parameter_type_converter(config.parameter_type),
             values=cast(list[TParamValue], config.values),
             is_ordered=config.is_ordered,
+            log_scale=config.log_scale,
             dependents=cast(
                 dict[TParamValue, list[str]] | None,
                 config.dependent_parameters,

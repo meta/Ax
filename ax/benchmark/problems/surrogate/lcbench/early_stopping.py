@@ -3,8 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
-
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, InitVar
 from functools import partial
@@ -194,6 +192,9 @@ class LearningCurveBenchmarkTestFunction(BenchmarkTestFunction):
     relevant parameters.
 
     Example:
+
+    .. code-block:: python
+
         test_function = LearningCurveBenchmarkTestFunction(dataset_name="vehicle")
         search_space = get_lcbench_search_space()
         optimization_config, opt_config_metrics = get_lcbench_optimization_config(
@@ -203,10 +204,12 @@ class LearningCurveBenchmarkTestFunction(BenchmarkTestFunction):
             name="vehicle_Train/val_accuracy",
             search_space=search_space,
             optimization_config=optimization_config,
+            num_trials=20,
+            optimal_value=OPTIMAL_VALUES["vehicle"],
+            baseline_value=BASELINE_VALUES["vehicle"],
             test_function=test_function,
             step_runtime_function=None,
             opt_config_metrics=opt_config_metrics,
-            ...
         )
     """
 
@@ -216,9 +219,7 @@ class LearningCurveBenchmarkTestFunction(BenchmarkTestFunction):
     metric_surrogate: RegressorProtocol = field(init=False)
     runtime_surrogate: RegressorProtocol = field(init=False)
 
-    # pyre-ignore [16]: Pyre doesn't understand InitVars.
     metric_base_surrogate: InitVar[RegressorProtocol] = get_default_base_regressor()
-    # pyre-ignore [16]: Pyre doesn't understand InitVars.
     runtime_base_surrogate: InitVar[RegressorProtocol] = get_default_base_regressor()
 
     def __post_init__(
@@ -235,7 +236,9 @@ class LearningCurveBenchmarkTestFunction(BenchmarkTestFunction):
 
         parameter_names = get_lcbench_parameter_names()
         log_scale_parameter_names = get_lcbench_log_scale_parameter_names()
-        numeric_columns = set(parameter_names) - set(log_scale_parameter_names)
+        numeric_columns = [
+            name for name in parameter_names if name not in log_scale_parameter_names
+        ]
 
         self.metric_surrogate = _create_surrogate_regressor(
             base_regressor=metric_base_surrogate,

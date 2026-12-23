@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import itertools
 from copy import deepcopy
@@ -95,13 +94,16 @@ class TrialTest(TestCase):
         self.assertEqual(self.trial.arms[0].signature, self.arm.signature)
         self.assertEqual(self.trial.abandoned_arms, [])
         self.assertEqual(
-            self.trial.generator_run.generator_run_type, GeneratorRunType.MANUAL.name
+            # pyrefly: ignore [missing-attribute]
+            self.trial.generator_run.generator_run_type,
+            GeneratorRunType.MANUAL.name,
         )
         self.assertEqual(self.trial.generation_method_str, MANUAL_GENERATION_METHOD_STR)
 
         # Test empty arms
         t = self.experiment.new_trial()
         with self.assertRaises(AttributeError):
+            # pyrefly: ignore [missing-attribute]
             t.arm_weights
         self.assertEqual(t.generation_method_str, UNKNOWN_GENERATION_METHOD_STR)
 
@@ -145,12 +147,14 @@ class TrialTest(TestCase):
         new_trial1 = self.experiment.new_trial(
             generator_run=GeneratorRun(arms=[self.arm.clone(clear_name=True)])
         )
+        # pyrefly: ignore [missing-attribute]
         self.assertEqual(new_trial1.arm.name, self.trial.arm.name)
         self.assertFalse(new_trial1.arm is self.trial.arm)
         # Check that adding new arm with name works correctly.
         new_trial2 = self.experiment.new_trial(
             generator_run=GeneratorRun(arms=[self.arm.clone()])
         )
+        # pyrefly: ignore [missing-attribute]
         self.assertEqual(new_trial2.arm.name, self.trial.arm.name)
         self.assertFalse(new_trial2.arm is self.trial.arm)
         arm_wrong_name = self.arm.clone(clear_name=True)
@@ -247,8 +251,10 @@ class TrialTest(TestCase):
                 if status == TrialStatus.RUNNING:
                     kwargs["no_runner_required"] = True
                 if status == TrialStatus.ABANDONED:
+                    # pyrefly: ignore [unsupported-operation]
                     kwargs["reason"] = "test_reason_abandon"
                 if status == TrialStatus.FAILED:
+                    # pyrefly: ignore [unsupported-operation]
                     kwargs["reason"] = "test_reason_failed"
 
                 # Trial must have data before it can be marked EARLY_STOPPED
@@ -304,6 +310,7 @@ class TrialTest(TestCase):
             def run(self, trial):
                 pass
 
+            # pyrefly: ignore [bad-override]
             def stop(self, trial, reason):
                 return {"reason": reason} if reason else {}
 
@@ -377,6 +384,7 @@ class TrialTest(TestCase):
     def test_update_trial_data(self) -> None:
         # Verify components before we attach trial data
         self.assertEqual(1, len(self.trial.arms))
+        # pyrefly: ignore [missing-attribute]
         arm_name = self.trial.arm.name
 
         self.assertEqual(

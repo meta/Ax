@@ -4,8 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
-
 
 from contextlib import nullcontext
 from dataclasses import replace
@@ -50,6 +48,7 @@ class TestBenchmarkRunner(TestCase):
         # Initialize
         runner = BenchmarkRunner(
             test_function=Jenatton(outcome_names=["objective"]),
+            # pyrefly: ignore [bad-argument-type, unsupported-operation]
             step_runtime_function=lambda params: params["x1"] + 1,
             max_concurrency=2,
         )
@@ -238,6 +237,7 @@ class TestBenchmarkRunner(TestCase):
                     nullcontext()
                     if not isinstance(test_function, SurrogateTestFunction)
                     else patch.object(
+                        # pyrefly: ignore [missing-attribute]
                         runner.test_function._surrogate,
                         "predict",
                         return_value=({"branin": [4.2]}, None),
@@ -416,6 +416,7 @@ class TestBenchmarkRunner(TestCase):
         runner = BenchmarkRunner(
             test_function=test_function,
             noise=GaussianNoise(noise_std=0.0),
+            # pyrefly: ignore [bad-argument-type]
             step_runtime_function=lambda params: params["x0"],
         )
         experiment = Experiment(

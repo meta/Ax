@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import dataclasses
 from enum import Enum
@@ -39,7 +38,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -262,7 +261,7 @@ class Encoder:
             Experiment
         ]
         exp_sqa = experiment_class(
-            id=experiment.db_id,  # pyre-ignore
+            id=experiment.db_id,
             description=experiment.description,
             is_test=experiment.is_test,
             name=experiment.name,
@@ -289,8 +288,8 @@ class Encoder:
 
     def parameter_to_sqa(self, parameter: Parameter) -> SQAParameter:
         """Convert Ax Parameter to SQLAlchemy."""
-        # pyre-fixme[9]: Expected `Base` for 1st...typing.Type[Parameter]`.
-        parameter_class: SQAParameter = self.config.class_to_sqa_class[Parameter]
+        # pyre-ignore[9]: Expected `Base` for 1st...typing.Type[Parameter]`.
+        parameter_class: type[SQAParameter] = self.config.class_to_sqa_class[Parameter]
         if isinstance(parameter, RangeParameter):
             if parameter.logit_scale:
                 raise NotImplementedError(
@@ -298,7 +297,6 @@ class Encoder:
                     "the DB schema does not have a corresponding column. "
                     "Please reach out to the AE team if you need this feature. "
                 )
-            # pyre-fixme[29]: `SQAParameter` is not a function.
             return parameter_class(
                 id=parameter.db_id,
                 name=parameter.name,
@@ -321,7 +319,6 @@ class Encoder:
                     "when constructing parameters within the modeling layer. "
                     "It is not supported for storage."
                 )
-            # pyre-fixme[29]: `SQAParameter` is not a function.
             return parameter_class(
                 id=parameter.db_id,
                 name=parameter.name,
@@ -338,7 +335,6 @@ class Encoder:
                 default_value=parameter.default_value,
             )
         elif isinstance(parameter, FixedParameter):
-            # pyre-fixme[29]: `SQAParameter` is not a function.
             return parameter_class(
                 id=parameter.db_id,
                 name=parameter.name,
@@ -352,7 +348,6 @@ class Encoder:
                 default_value=parameter.default_value,
             )
         elif isinstance(parameter, DerivedParameter):
-            # pyre-fixme[29]: `SQAParameter` is not a function.
             return parameter_class(
                 id=parameter.db_id,
                 name=parameter.name,
@@ -700,9 +695,10 @@ class Encoder:
         experiment_metrics: dict[str, Metric] | None = None,
     ) -> SQAMetric:
         """Convert Ax OutcomeConstraint to SQLAlchemy."""
-        if isinstance(outcome_constraint, ScalarizedOutcomeConstraint):
+        if outcome_constraint.is_scalarized:
             return self.scalarized_outcome_constraint_to_sqa(
-                outcome_constraint, experiment_metrics=experiment_metrics
+                outcome_constraint=outcome_constraint,
+                experiment_metrics=experiment_metrics,
             )
 
         metric_name = outcome_constraint.metric_names[0]
@@ -732,7 +728,7 @@ class Encoder:
 
     def scalarized_outcome_constraint_to_sqa(
         self,
-        outcome_constraint: ScalarizedOutcomeConstraint,
+        outcome_constraint: OutcomeConstraint,
         experiment_metrics: dict[str, Metric] | None = None,
     ) -> SQAMetric:
         """Convert Ax Scalarized OutcomeConstraint to SQLAlchemy."""
@@ -743,34 +739,32 @@ class Encoder:
                 "must be lists of equal length."
             )
 
-        # Constructing children SQAMetric classes (these are the real metrics in
-        # the `ScalarizedObjective`).
+        # Pair names with weights by position: metric_weights uses signatures.
         children_metrics = []
-        for metric_name, w in metric_weights:
-            metric = (
-                experiment_metrics.get(metric_name, Metric(name=metric_name))
-                if experiment_metrics
-                else Metric(name=metric_name)
-            )
+        for metric_name, (signature, weight) in zip(
+            outcome_constraint.metric_names, metric_weights, strict=True
+        ):
+            metric = (experiment_metrics or {}).get(metric_name)
+            if metric is None:
+                metric = Metric(name=metric_name, signature_override=signature)
             metric_cls = cast(SQAMetric, self.config.class_to_sqa_class[Metric])
-            type_and_properties = self.get_metric_type_and_properties(metric=metric)
+            metric_type, properties = self.get_metric_type_and_properties(metric=metric)
             children_metrics.append(
                 metric_cls(  # pyre-ignore[29]: `SQAMetric` is not a function.
                     id=None,
                     name=metric_name,
                     signature=metric.signature,
-                    metric_type=type_and_properties[0],
+                    metric_type=metric_type,
                     intent=MetricIntent.OUTCOME_CONSTRAINT,
-                    properties=type_and_properties[1],
+                    properties=properties,
                     lower_is_better=metric.lower_is_better,
-                    scalarized_outcome_constraint_weight=w,
+                    scalarized_outcome_constraint_weight=weight,
                     bound=outcome_constraint.bound,
                     op=outcome_constraint.op,
                     relative=outcome_constraint.relative,
                 )
             )
 
-        # Constructing a parent SQAMetric class
         parent_metric_cls = cast(SQAMetric, self.config.class_to_sqa_class[Metric])
         parent_metric = parent_metric_cls(  # pyre-ignore[29]: `SQAMetric` not a func.
             id=outcome_constraint.db_id,
@@ -781,6 +775,7 @@ class Encoder:
             bound=outcome_constraint.bound,
             op=outcome_constraint.op,
             relative=outcome_constraint.relative,
+            properties={"expression": outcome_constraint.expression},
             scalarized_outcome_constraint_children_metrics=children_metrics,
         )
         return parent_metric
@@ -1058,7 +1053,9 @@ class Encoder:
 
     def runner_to_sqa(self, runner: Runner, trial_type: str | None = None) -> SQARunner:
         """Convert Ax Runner to SQLAlchemy."""
+        # pyrefly: ignore [bad-assignment]
         runner_class = type(runner)
+        # pyrefly: ignore [bad-argument-type]
         runner_type = self.config.runner_registry.get(runner_class)
         if runner_type is None:
             raise SQAEncodeError(
@@ -1067,6 +1064,7 @@ class Encoder:
                 "The runner registry currently contains the following: "
                 f"{','.join(map(str, self.config.runner_registry.keys()))} "
             )
+        # pyrefly: ignore [missing-attribute]
         properties = runner_class.serialize_init_args(obj=runner)
         # pyre-fixme: Expected `Base` for 1st...t `typing.Type[Runner]`.
         runner_class: SQARunner = self.config.class_to_sqa_class[Runner]
@@ -1158,6 +1156,7 @@ class Encoder:
         return [
             self.data_to_sqa(
                 data=Data(df=df),
+                # pyrefly: ignore [bad-argument-type]
                 trial_index=trial_index,
                 timestamp=0,
             )
@@ -1175,7 +1174,9 @@ class Encoder:
         # pyre-fixme[29]: `SQAData` is not a function.
         return data_class(
             id=data.db_id,
-            data_json=data.full_df.to_json(),
+            # pandas' default double_precision (10 decimals) zeroes small floats;
+            # 15 is its maximum.
+            data_json=data.full_df.to_json(double_precision=15),
             time_created=timestamp,
             trial_index=trial_index,
             structure_metadata_json=json.dumps(
@@ -1202,8 +1203,8 @@ class Encoder:
     ) -> list[SQAAuxiliaryExperiment]:
         """Convert Ax auxiliary experiments by purpose to SQLAlchemy."""
 
-        # pyre-fixme: Expected `Base` for 1st...ot `typing.Type[AuxiliaryExperiment]`.
         auxiliary_experiment_class: SQAAuxiliaryExperiment = (
+            # pyrefly: ignore [bad-assignment]
             self.config.class_to_sqa_class[AuxiliaryExperiment]
         )
 
@@ -1251,6 +1252,8 @@ class Encoder:
     ) -> SQAAnalysisCard:
         """Convert Ax analysis to SQLAlchemy."""
 
+        ttl_timestamp = int(analysis_card._timestamp.timestamp())
+
         # pyre-fixme: Expected `Base` for 1st...ot `typing.Type[BaseAnalysis]`.
         analysis_card_class: SQAAnalysisCard = self.config.class_to_sqa_class[
             AnalysisCard
@@ -1263,6 +1266,7 @@ class Encoder:
                 experiment_id=experiment_id,
                 name=analysis_card.name,
                 timestamp=analysis_card._timestamp,
+                ttl_timestamp=ttl_timestamp,
                 order=order,
                 title=analysis_card.title,
                 subtitle=analysis_card.subtitle,
@@ -1303,6 +1307,7 @@ class Encoder:
             experiment_id=experiment_id,
             name=card.name,
             timestamp=card._timestamp,
+            ttl_timestamp=ttl_timestamp,
             order=order,
             title=card.title,
             subtitle=card.subtitle,

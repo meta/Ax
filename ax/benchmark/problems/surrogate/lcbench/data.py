@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from collections.abc import Collection
 from dataclasses import dataclass, field, InitVar
@@ -102,9 +101,7 @@ class LCBenchData:
     timestamp_series: pd.Series
 
     runtime_series: pd.Series = field(init=False)
-    # pyre-ignore [16]: Pyre doesn't understand InitVars.
     runtime_fillna: InitVar[bool] = False
-    # pyre-ignore [16]: Pyre doesn't understand InitVars.
     log_scale_parameter_names: InitVar[Collection[str] | None] = None
     dtype: torch.dtype = torch.double
     device: torch.device | None = None

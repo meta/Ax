@@ -216,7 +216,6 @@ def _construct_specified_input_transforms(
     ]
 
     return [
-        # pyre-ignore[45]: Concrete subclasses are passed at runtime.
         transform_class(**single_input_transform_kwargs)
         for transform_class, single_input_transform_kwargs in zip(
             input_transform_classes, input_transform_kwargs
@@ -286,7 +285,6 @@ def _make_botorch_outcome_transform(
     ]
 
     outcome_transforms = [
-        # pyre-ignore[45]: Concrete subclasses are passed at runtime.
         transform_class(**single_outcome_transform_kwargs)
         for transform_class, single_outcome_transform_kwargs in zip(
             outcome_transform_classes, outcome_transform_kwargs
@@ -335,12 +333,10 @@ def _construct_submodules(
             botorch_model_class=botorch_model_class,
             **deepcopy(model_config.covar_module_options),
         )
-        # pyre-ignore[45]: Concrete subclasses are passed at runtime.
         submodules["covar_module"] = covar_class(**covar_module_kwargs)
 
     if (likelihood_class := model_config.likelihood_class) is not None:
         _error_if_arg_not_supported("likelihood")
-        # pyre-ignore[45]: Concrete subclasses are passed at runtime.
         submodules["likelihood"] = likelihood_class(
             **deepcopy(model_config.likelihood_options)
         )
@@ -556,6 +552,7 @@ class Surrogate(Base):
         )
         botorch_model_class = none_throws(model_config.botorch_model_class)
         if self._dataset_matches_cache(dataset=dataset):
+            # pyrefly: ignore [bad-index]
             return self._submodels[outcome_names]
         formatted_model_inputs = submodel_input_constructor(
             botorch_model_class,  # Do not pass as kwarg since this is used to dispatch.
@@ -564,7 +561,6 @@ class Surrogate(Base):
             search_space_digest=search_space_digest,
             surrogate=self,
         )
-        # pyre-ignore[45]: Concrete subclasses are passed at runtime.
         model = botorch_model_class(**formatted_model_inputs)
         if state_dict is not None and (not refit or self.warm_start_refit):
             model.load_state_dict(state_dict)
@@ -756,11 +752,14 @@ class Surrogate(Base):
                 self.metric_to_best_model_config[metric_signature] = none_throws(
                     best_model_config
                 )
+            # pyrefly: ignore [unsupported-operation]
             self._submodels[outcome_name_tuple] = model
+            # pyrefly: ignore [unsupported-operation]
             self._last_datasets[outcome_name_tuple] = dataset
 
         if should_use_model_list:
             if all(isinstance(model, GPyTorchModel) for model in models):
+                # pyrefly: ignore [bad-argument-type]
                 self._model = ModelListGP(*models)
             else:
                 self._model = ModelList(*models)
@@ -1173,8 +1172,10 @@ class Surrogate(Base):
                 models_i.append(self._model_name_to_model[outcome][model_name])
                 model_names_i[outcome] = model_name
             if isinstance(self._model, ModelListGP):
+                # pyrefly: ignore [bad-argument-type]
                 models.append(ModelListGP(*models_i))
             elif isinstance(self._model, ModelList):
+                # pyrefly: ignore [bad-argument-type]
                 models.append(ModelList(*models_i))
             elif len(models_i) > 1:
                 # If MBM supports ModelList in the future, this will need to be
@@ -1183,8 +1184,10 @@ class Surrogate(Base):
                     "Got multiple models but not a ModelListGP or ModelList."
                 )  # pragma: no cover
             else:
+                # pyrefly: ignore [bad-argument-type]
                 models.append(models_i[0])
             model_names.append(model_names_i)
+        # pyrefly: ignore [bad-return]
         return model_names, models
 
 

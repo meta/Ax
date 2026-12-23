@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 # flake8: noqa F401
 from ax.core.arm import Arm
@@ -63,6 +62,7 @@ __all__ = [
     "RangeParameter",
     "Runner",
     "SearchSpace",
+    # pyrefly: ignore [bad-dunder-all]
     "SimpleExperiment",
     "Trial",
 ]

@@ -455,6 +455,7 @@ def get_standard_plots(
             for by_walltime in [False, True]:
                 logger.debug(f"Starting MapMetric plot {by_walltime=}.")
                 output_plot_list.append(
+                    # pyrefly: ignore [bad-argument-type]
                     _get_curve_plot_dropdown(
                         experiment=experiment,
                         map_metrics=map_metrics,
@@ -1109,15 +1110,17 @@ def get_figure_and_callback(
             and optimization will proceed.
 
     Example:
-        >>> def _plot(orchestrator:Orchestrator):
-        >>>     standard_plots = get_standard_plots(orchestrator.experiment)
-        >>>     return standard_plots[0]
+        >>> def _plot(orchestrator: Orchestrator):
+        ...     standard_plots = get_standard_plots(
+        ...         experiment=orchestrator.experiment,
+        ...         model=orchestrator.generation_strategy.adapter,
+        ...     )
+        ...     return standard_plots[0]
         >>>
         >>> fig, callback = get_figure_and_callback(_plot)
     """
     fig = go.FigureWidget(layout=go.Layout())
 
-    # pyre-fixme[53]: Captured variable `fig` is not annotated.
     def _update_fig_in_place(orchestrator: Orchestrator) -> None:
         try:
             new_fig = plot_fn(orchestrator)

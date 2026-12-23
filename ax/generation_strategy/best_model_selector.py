@@ -68,8 +68,8 @@ class SingleDiagnosticBestModelSelector(BestModelSelector):
     aggregated with the aggregation function, the best one is determined
     with the criterion, and the index of the best diagnostic result is returned.
 
-    Example:
-     ::
+    Example::
+
         s = SingleDiagnosticBestModelSelector(
             diagnostic='Fisher exact test p',
             metric_aggregation=ReductionCriterion.MEAN,

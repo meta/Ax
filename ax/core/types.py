@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import enum
 from collections import defaultdict
@@ -30,9 +29,7 @@ TModelPredict = tuple[TModelMean, TModelCov]
 # ( { metric -> mean }, { metric -> { other_metric -> covariance } } ).
 TModelPredictArm = tuple[dict[str, float], dict[str, dict[str, float]] | None]
 
-# pyre-fixme[24]: Generic type `np.floating` expects 1 type parameter, use
 #  `np.floating[Any]` to avoid runtime subscripting errors with isinstance().
-# pyre-fixme[24]: Generic type `np.integer` expects 1 type parameter.
 FloatLike = int | float | np.floating | np.integer
 SingleMetricData = FloatLike | tuple[FloatLike, FloatLike | None]
 # 1-arm `Trial` evaluation data: {metric_name -> (mean, standard error)}}.

@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -42,6 +41,7 @@ class AuxiliaryExperiment(SortableBase):
         self.data: Data = data or experiment.lookup_data()
         self.is_active = is_active
 
+    # pyrefly: ignore [bad-override]
     def _unique_id(self) -> str:
         # While there can be multiple `AuxiliarySource`-s made from the same
         # experiment (and thus sharing the experiment name), the uniqueness

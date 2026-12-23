@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 """
 Functions that create ``BenchmarkProblem``s based on BoTorch test functions.
@@ -176,20 +175,23 @@ def create_problem_from_botorch(
             same result ``n_steps`` times (before IID noise is added).
 
     Example:
-        >>> from ax.benchmark.benchmark_problem import create_problem_from_botorch
+        >>> from ax.benchmark.problems.synthetic.from_botorch import (
+        ...     create_problem_from_botorch,
+        ... )
         >>> from botorch.test_functions.synthetic import Branin
         >>> problem = create_problem_from_botorch(
-        ...    test_problem_class=Branin,
-        ...    test_problem_kwargs={},
-        ...    noise_std=0.1,
-        ...    num_trials=10,
-        ...    observe_noise_sd=True,
-        ...    step_runtime_function=lambda params: 1 / params["fidelity"],
+        ...     test_problem_class=Branin,
+        ...     test_problem_kwargs={},
+        ...     noise_std=0.1,
+        ...     num_trials=10,
+        ...     observe_noise_sd=True,
+        ...     step_runtime_function=lambda params: 1.0,
         ... )
     """
     if isinstance(test_problem_class, str):
         test_problem_class = getattr(synthetic, test_problem_class)
 
+    # pyrefly: ignore [not-callable]
     test_problem = test_problem_class(**test_problem_kwargs)
     is_constrained = isinstance(test_problem, ConstrainedBaseTestProblem)
 
@@ -217,6 +219,7 @@ def create_problem_from_botorch(
 
     num_constraints = test_problem.num_constraints if is_constrained else 0
     if isinstance(test_problem, MultiObjectiveTestProblem):
+        # pyrefly: ignore [bad-argument-type]
         objective_names = [f"{name}_{i}" for i in range(n_obj)]
     else:
         objective_names = [name]
@@ -263,6 +266,7 @@ def create_problem_from_botorch(
     else:
         worst_feasible_value = None  # Not needed for unconstrained problems
     baseline_value = (
+        # pyrefly: ignore [missing-attribute]
         BOTORCH_BASELINE_VALUES[(test_problem_class.__name__, dim)]
         if baseline_value is None
         else baseline_value

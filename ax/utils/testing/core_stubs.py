@@ -255,6 +255,7 @@ def get_experiment_with_custom_runner_and_metric(
 
         optimization_config = OptimizationConfig(
             objective=custom_scalarized_objective,
+            # pyrefly: ignore [bad-argument-type]
             outcome_constraints=outcome_constraints,
         )
     else:
@@ -556,9 +557,10 @@ def get_branin_experiment_with_timestamp_map_metric(
             for m in range(num_objectives)
         ]
         # Add objective metrics so the Experiment owns the real metric types.
-        # pyre-ignore[6]: Covariance issue with list[T]
         tracking_metrics.extend(
-            local_get_map_metric(f"branin_map_{m}") for m in range(num_objectives)
+            # pyrefly: ignore [bad-argument-type]
+            local_get_map_metric(f"branin_map_{m}")
+            for m in range(num_objectives)
         )
         if with_outcome_constraint:
             tracking_metrics.append(
@@ -976,7 +978,7 @@ def get_branin_with_multi_task(with_multi_objective: bool = False) -> Experiment
             if with_multi_objective
             else get_branin_optimization_config()
         ),
-        tracking_metrics=branin_tracking,  # pyre-ignore[6] covariance
+        tracking_metrics=branin_tracking,
         runner=SyntheticRunner(),
         is_test=True,
     )
@@ -1893,6 +1895,7 @@ class TestTrial(BaseTrial):
     ) -> dict[str, dict[str, Any] | None]:
         return {"test": None}
 
+    # pyrefly: ignore [bad-override]
     def abandoned_arms(self) -> str:
         return "test"
 
@@ -1904,9 +1907,11 @@ class TestTrial(BaseTrial):
     def arms(self, val: list[Arm]) -> None:
         self._arms = val
 
+    # pyrefly: ignore [bad-override]
     def arms_by_name(self) -> str:
         return "test"
 
+    # pyrefly: ignore [bad-override]
     def generator_runs(self) -> str:
         return "test"
 
@@ -2189,7 +2194,7 @@ def get_outcome_constraint(
     )
 
 
-def get_scalarized_outcome_constraint() -> ScalarizedOutcomeConstraint:
+def get_scalarized_outcome_constraint() -> OutcomeConstraint:
     return ScalarizedOutcomeConstraint(
         metrics=[Metric(name="oc_m3"), Metric(name="oc_m4")],
         weights=[0.2, 0.8],
@@ -2392,6 +2397,7 @@ def get_branin_multi_objective_optimization_config(
                 )
             )
     else:
+        # pyrefly: ignore [bad-assignment]
         objective_thresholds = None
     outcome_constraints = []
     if with_relative_constraint:
@@ -2698,6 +2704,7 @@ def get_branin_data_batch(
             means.append(5.0)
         else:
             means.append(
+                # pyrefly: ignore [bad-argument-type]
                 branin(
                     float(none_throws(params["x1"])),
                     float(none_throws(params["x2"])),
