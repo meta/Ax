@@ -591,7 +591,7 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
         Example:
             >>> trials_info = {"n_completed": None}
             >>>
-            >>> def write_n_trials(orchestrator:Orchestrator) -> None:
+            >>> def write_n_trials(orchestrator: Orchestrator) -> None:
             ...     trials_info["n_completed"] = len(orchestrator.experiment.trials)
             >>>
             >>> orchestrator.run_n_trials(
@@ -639,7 +639,7 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
         Example:
             >>> trials_info = {"n_completed": None}
             >>>
-            >>> def write_n_trials(orchestrator:Orchestrator) -> None:
+            >>> def write_n_trials(orchestrator: Orchestrator) -> None:
             ...     trials_info["n_completed"] = len(orchestrator.experiment.trials)
             >>>
             >>> orchestrator.run_all_trials(
