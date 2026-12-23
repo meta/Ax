@@ -38,10 +38,22 @@ class OutcomeConstraint(SortableBase):
 
     Examples::
 
-        OutcomeConstraint(expression="qps >= 700")
-        OutcomeConstraint(expression="loss <= 0.5")
-        OutcomeConstraint(expression="2*m1 + 3*m2 <= 10")
-        OutcomeConstraint(expression="latency <= 0.95 * baseline", )
+        OutcomeConstraint(
+            expression="qps >= 700",
+            metric_name_to_signature={"qps": "qps"},
+        )
+        OutcomeConstraint(
+            expression="loss <= 0.5",
+            metric_name_to_signature={"loss": "loss"},
+        )
+        OutcomeConstraint(
+            expression="2*m1 + 3*m2 <= 10",
+            metric_name_to_signature={"m1": "m1", "m2": "m2"},
+        )
+        OutcomeConstraint(
+            expression="latency <= 0.95 * baseline",
+            metric_name_to_signature={"latency": "latency"},
+        )
 
     Attributes:
         expression: The expression string defining this constraint.
@@ -258,7 +270,10 @@ class ObjectiveThreshold(OutcomeConstraint):
         # Old
         ObjectiveThreshold(metric=m, bound=0.5, relative=False)
         # New
-        OutcomeConstraint(expression="m >= 0.5", relative=False)
+        OutcomeConstraint(
+            expression="m >= 0.5",
+            metric_name_to_signature={"m": "m"},
+        )
     """
 
     def __init__(
@@ -325,7 +340,10 @@ class ScalarizedOutcomeConstraint(OutcomeConstraint):
             weights=[2.0, 3.0],
         )
         # New
-        OutcomeConstraint(expression="2.0*m1 + 3.0*m2 <= 10", relative=False)
+        OutcomeConstraint(
+            expression="2.0*m1 + 3.0*m2 <= 10",
+            metric_name_to_signature={"m1": "m1", "m2": "m2"},
+        )
     """
 
     def __init__(

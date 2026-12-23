@@ -45,10 +45,22 @@ class Objective(SortableBase):
 
     Examples::
 
-        Objective(expression="accuracy")           # maximize accuracy
-        Objective(expression="-loss")              # minimize loss
-        Objective(expression="2*acc + recall")     # scalarized objective
-        Objective(expression="acc, -loss")         # multi-objective
+        Objective(
+            expression="accuracy",
+            metric_name_to_signature={"accuracy": "accuracy"},
+        )  # maximize accuracy
+        Objective(
+            expression="-loss",
+            metric_name_to_signature={"loss": "loss"},
+        )  # minimize loss
+        Objective(
+            expression="2*acc + recall",
+            metric_name_to_signature={"acc": "acc", "recall": "recall"},
+        )  # scalarized objective
+        Objective(
+            expression="acc, -loss",
+            metric_name_to_signature={"acc": "acc", "loss": "loss"},
+        )  # multi-objective
 
     Attributes:
         expression: The expression string defining this objective.
@@ -317,11 +329,14 @@ class MultiObjective(Objective):
 
         # Old
         MultiObjective(objectives=[
-            Objective(expression="acc"),
-            Objective(expression="-loss"),
+            Objective(expression="acc", metric_name_to_signature={"acc": "acc"}),
+            Objective(expression="-loss", metric_name_to_signature={"loss": "loss"}),
         ])
         # New
-        Objective(expression="acc, -loss")
+        Objective(
+            expression="acc, -loss",
+            metric_name_to_signature={"acc": "acc", "loss": "loss"},
+        )
     """
 
     def __init__(self, objectives: list[Objective]) -> None:
@@ -374,7 +389,10 @@ class ScalarizedObjective(Objective):
             metrics=[m1, m2], weights=[2.0, 1.0], minimize=True
         )
         # New
-        Objective(expression="-2*m1 - m2")
+        Objective(
+            expression="-2*m1 - m2",
+            metric_name_to_signature={"m1": "m1", "m2": "m2"},
+        )
     """
 
     def __init__(
