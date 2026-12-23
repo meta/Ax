@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 # pyre-ignore-all-errors[24]
 #
 # SA 2.0 requires a type param on InstrumentedAttribute, but SA 1.4
