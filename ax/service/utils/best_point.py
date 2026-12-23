@@ -739,7 +739,7 @@ def get_values_of_outcomes_single_or_scalarized_objective(
     df_wide: pd.DataFrame, objective: Objective
 ) -> NDArray:
     """
-    Return a list with one entry for each row in `df_wide` according to the
+    Return a NumPy array with one entry for each row in `df_wide` according to the
     objective `objective` and whether the outcomes are feasible.
 
     Whether higher or lower is better depends on `objective.minimize` (no
@@ -749,17 +749,19 @@ def get_values_of_outcomes_single_or_scalarized_objective(
     minimize and negative infinity if the objective is to maximize.
 
     Example:
-    >>> objective = Objective(metric=Metric(name="m1"), minimize=True)
-    >>> df_wide = pd.DataFrame.from_records(
-    ...     [
-    ...         {"m1": 2.0, "feasible": True},
-    ...         {"m1": 1.0, "feasible": False},
-    ...     ]
-    ... )
-    >>> get_value_of_outcomes_single_or_scalarized_objective(
-    ...     df_wide=df_wide, objective=objective
-    ... )
-    np.array([2.0, inf])
+        >>> objective = Objective(
+        ...     expression="-m1", metric_name_to_signature={"m1": "m1"}
+        ... )
+        >>> df_wide = pd.DataFrame.from_records(
+        ...     [
+        ...         {"m1": 2.0, "feasible": True},
+        ...         {"m1": 1.0, "feasible": False},
+        ...     ]
+        ... )
+        >>> get_values_of_outcomes_single_or_scalarized_objective(
+        ...     df_wide=df_wide, objective=objective
+        ... )
+        array([ 2., inf])
     """
     if objective.is_multi_objective:
         raise ValueError(
@@ -843,49 +845,43 @@ def get_hypervolume_trace_of_outcomes_multi_objective(
         A list of hypervolumes, one for each row in `df_wide`.
 
     Example:
-    >>> optimization_config = MultiObjectiveOptimizationConfig(
-    ...     objective=MultiObjective(
-    ...         objectives=[
-    ...             Objective(metric=Metric(name="m1"), minimize=False),
-    ...             Objective(metric=Metric(name="m2"), minimize=False),
-    ...         ]
-    ...     ),
-    ...     objective_thresholds=[
-    ...         ObjectiveThreshold(
-    ...             metric=Metric(name="m1"),
-    ...             bound=0.0,
-    ...             relative=False,
-    ...             op=ComparisonOp.GEQ,
-    ...         ),
-    ...         ObjectiveThreshold(
-    ...             metric=Metric(name="m2"),
-    ...             bound=0.0,
-    ...             relative=False,
-    ...             op=ComparisonOp.GEQ,
-    ...         ),
-    ...     ],
-    ... )
-    >>> df_wide = pd.DataFrame.from_records(
-    ...     [
-    ...         {"m1": 0.0, "m2": 0.0, "feasible": True},
-    ...         {"m1": 1.0, "m2": 2.0, "feasible": True},
-    ...         {"m1": 2.0, "m2": 1.0, "feasible": False},
-    ...         {"m1": 3.0, "m2": 3.0, "feasible": True},
-    ...     ]
-    ... )
-    >>> get_hypervolume_trace_of_outcomes_multi_objective(
-    ...     df_wide=df_wide,
-    ...     optimization_config=optimization_config,
-    ...     use_cumulative_hv=True,
-    ... )
-    [0.0, 2.0, 2.0, 9.0]
-    >>>
-    >>> get_hypervolume_trace_of_outcomes_multi_objective(
-    ...     df_wide=df_wide,
-    ...     optimization_config=optimization_config,
-    ...     use_cumulative_hv=False,
-    ... )
-    [0.0, 2.0, 0.0, 9.0]
+        >>> optimization_config = MultiObjectiveOptimizationConfig(
+        ...     objective=Objective(
+        ...         expression="m1, m2",
+        ...         metric_name_to_signature={"m1": "m1", "m2": "m2"},
+        ...     ),
+        ...     objective_thresholds=[
+        ...         OutcomeConstraint(
+        ...             expression="m1 >= 0.0",
+        ...             metric_name_to_signature={"m1": "m1"},
+        ...         ),
+        ...         OutcomeConstraint(
+        ...             expression="m2 >= 0.0",
+        ...             metric_name_to_signature={"m2": "m2"},
+        ...         ),
+        ...     ],
+        ... )
+        >>> df_wide = pd.DataFrame.from_records(
+        ...     [
+        ...         {"m1": 0.0, "m2": 0.0, "feasible": True},
+        ...         {"m1": 1.0, "m2": 2.0, "feasible": True},
+        ...         {"m1": 2.0, "m2": 1.0, "feasible": False},
+        ...         {"m1": 3.0, "m2": 3.0, "feasible": True},
+        ...     ]
+        ... )
+        >>> get_hypervolume_trace_of_outcomes_multi_objective(
+        ...     df_wide=df_wide,
+        ...     optimization_config=optimization_config,
+        ...     use_cumulative_hv=True,
+        ... )
+        [0.0, 2.0, 2.0, 9.0]
+        >>>
+        >>> get_hypervolume_trace_of_outcomes_multi_objective(
+        ...     df_wide=df_wide,
+        ...     optimization_config=optimization_config,
+        ...     use_cumulative_hv=False,
+        ... )
+        [0.0, 2.0, 0.0, 9.0]
     """
     objective = optimization_config.objective
     obj_names = objective.metric_names
