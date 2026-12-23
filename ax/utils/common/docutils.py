@@ -25,11 +25,11 @@ def copy_doc(src: Callable[..., Any]) -> Callable[[_T], _T]:
 
     .. code:: python
 
-      class Cat(Mamal):
+      class Cat(Mammal):
 
         @property
-        @copy_doc(Mamal.is_feline)
-        def is_feline(self) -> true:
+        @copy_doc(Mammal.is_feline)
+        def is_feline(self) -> bool:
             ...
     """
     # It would be tempting to try to get the doc through the class the method
