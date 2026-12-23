@@ -192,6 +192,9 @@ class LearningCurveBenchmarkTestFunction(BenchmarkTestFunction):
     relevant parameters.
 
     Example:
+
+    .. code-block:: python
+
         test_function = LearningCurveBenchmarkTestFunction(dataset_name="vehicle")
         search_space = get_lcbench_search_space()
         optimization_config, opt_config_metrics = get_lcbench_optimization_config(
@@ -201,10 +204,12 @@ class LearningCurveBenchmarkTestFunction(BenchmarkTestFunction):
             name="vehicle_Train/val_accuracy",
             search_space=search_space,
             optimization_config=optimization_config,
+            num_trials=20,
+            optimal_value=OPTIMAL_VALUES["vehicle"],
+            baseline_value=BASELINE_VALUES["vehicle"],
             test_function=test_function,
             step_runtime_function=None,
             opt_config_metrics=opt_config_metrics,
-            ...
         )
     """
 
