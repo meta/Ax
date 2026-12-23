@@ -54,6 +54,7 @@ from ax.utils.testing.core_stubs import (
     get_branin_search_space,
     get_experiment_with_map_data,
     get_experiment_with_observations,
+    get_optimization_config,
 )
 from ax.utils.testing.mock import mock_botorch_optimize
 from pyre_extensions import assert_is_instance, none_throws
@@ -524,6 +525,26 @@ class TestBestPointUtils(TestCase):
         )
         best_metrics = none_throws(best_prediction)[0]
         self.assertDictEqual(best_metrics, {"m1": 3.0, "m2": 4.0})
+
+    def test_best_raw_objective_point_with_nan_tracking_metric(self) -> None:
+        """A missing tracking value should not disqualify the best feasible arm."""
+        exp = get_experiment_with_observations(
+            # Maximize m1 subject to m2 >= -0.25. Only m3 is a tracking metric.
+            optimization_config=get_optimization_config(relative=False),
+            with_tracking_metrics=True,
+            observations=[
+                [1.0, 1.0, 0.0],
+                [10.0, 1.0, np.nan],
+                [20.0, -1.0, np.nan],
+                [30.0, np.nan, 0.0],
+                [np.nan, 1.0, 0.0],
+            ],
+        )
+
+        trial_index, _, (means, _) = get_best_raw_objective_point_with_trial_index(exp)
+        self.assertEqual(trial_index, 1)
+        self.assertEqual(means["m1"], 10.0)
+        self.assertTrue(np.isnan(means["m3"]))
 
     def test_best_raw_objective_point_unsatisfiable(self) -> None:
         exp = get_branin_experiment()
