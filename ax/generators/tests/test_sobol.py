@@ -441,3 +441,75 @@ class SobolGeneratorTest(TestCase):
             rounding_func=lambda x: x,
         )
         self.assertEqual(len(generated_points), 1)
+
+    def test_SobolGeneratorDiscreteChoices(self) -> None:
+        # Continuous parameter x0 in [0, 1], discrete ordered choices x1 in
+        # [0.1, 0.5, 1.0], and constraint x0 <= x1.
+        choices = [0.1, 0.5, 1.0]
+        ssd = SearchSpaceDigest(
+            feature_names=["x0", "x1"],
+            bounds=[(0.0, 1.0), (0.1, 1.0)],
+            ordinal_features=[1],
+            discrete_choices={1: choices},
+        )
+        A = np.array([[1.0, -1.0]])
+        b = np.array([[0.0]])
+        generator = SobolGenerator(seed=0)
+        generated_points, _ = generator.gen(
+            n=10,
+            search_space_digest=ssd,
+            linear_constraints=(A, b),
+            rounding_func=lambda x: x,
+        )
+        self.assertEqual(generated_points.shape, (10, 2))
+        self.assertTrue(np.all(np.isin(generated_points[:, 1], choices)))
+        self.assertTrue(np.all(generated_points[:, 0] <= generated_points[:, 1]))
+
+        # Fully discrete space with constraints and deduplication:
+        # x0 in [1, 2, 4], x1 in [1, 2, 4], x0 <= x1 -> 6 feasible pairs.
+        discrete_ssd = SearchSpaceDigest(
+            feature_names=["x0", "x1"],
+            bounds=[(1, 4), (1, 4)],
+            ordinal_features=[0, 1],
+            discrete_choices={0: [1, 2, 4], 1: [1, 2, 4]},
+        )
+        discrete_gen = SobolGenerator(seed=0, deduplicate=True)
+        pts, _ = discrete_gen.gen(
+            n=6,
+            search_space_digest=discrete_ssd,
+            linear_constraints=(A, b),
+            rounding_func=lambda x: x,
+        )
+        self.assertEqual(pts.shape, (6, 2))
+        self.assertTrue(np.all(pts[:, 0] <= pts[:, 1]))
+        with self.assertRaises(SearchSpaceExhausted):
+            discrete_gen.gen(
+                n=1,
+                search_space_digest=discrete_ssd,
+                linear_constraints=(A, b),
+                rounding_func=lambda x: x,
+                generated_points=pts,
+            )
+
+    def test_SobolGeneratorDiscreteChoicesPolytopeFallback(self) -> None:
+        choices = [0.1, 0.5, 1.0]
+        ssd = SearchSpaceDigest(
+            feature_names=[f"x{i}" for i in range(10)],
+            bounds=[(0.0, 1.0)] * 9 + [(0.1, 1.0)],
+            ordinal_features=[9],
+            discrete_choices={9: choices},
+        )
+        # Restrictive sum constraint forces polytope sampler fallback.
+        A = np.ones((1, 10))
+        b = np.array([[0.35]])
+        generator = SobolGenerator(seed=0, fallback_to_sample_polytope=True)
+        generated_points, _ = generator.gen(
+            n=2,
+            search_space_digest=ssd,
+            linear_constraints=(A, b),
+            model_gen_options={"max_rs_draws": 50},
+            rounding_func=lambda x: x,
+        )
+        self.assertEqual(generated_points.shape, (2, 10))
+        self.assertTrue(np.all(np.isin(generated_points[:, 9], choices)))
+        self.assertTrue(np.all(generated_points @ A.T <= b))

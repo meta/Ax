@@ -2083,6 +2083,42 @@ class TestClient(TestCase):
         self.assertIn("x", best_params)
         self.assertEqual(set(prediction.keys()), {"m1", "m2"})
 
+    def test_parameter_constraints_with_choice_parameters(self) -> None:
+        """Regression test for meta/Ax#5256: parameter constraints must be
+        respected for ordered ChoiceParameters (including stepped RangeParameters)."""
+        client = Client()
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(
+                    name="p1", bounds=(0.0, 1.0), parameter_type="float"
+                ),
+                RangeParameterConfig(
+                    name="p2",
+                    bounds=(0.0, 1.0),
+                    parameter_type="float",
+                    step_size=0.01,
+                ),
+                ChoiceParameterConfig(
+                    name="p3",
+                    parameter_type="float",
+                    values=[0.1, 0.5, 1.0],
+                    is_ordered=True,
+                ),
+            ],
+            parameter_constraints=["p1 <= p2", "p2 <= p3"],
+        )
+        client.configure_optimization(objective="score")
+        client.configure_generation_strategy(initialize_with_center=False)
+        trials = client.get_next_trials(max_trials=5)
+        self.assertEqual(len(trials), 5)
+        for params in trials.values():
+            p1 = assert_is_instance(params["p1"], float)
+            p2 = assert_is_instance(params["p2"], float)
+            p3 = assert_is_instance(params["p3"], float)
+            self.assertLessEqual(p1, p2)
+            self.assertLessEqual(p2, p3)
+            self.assertIn(p3, [0.1, 0.5, 1.0])
+
 
 class DummyRunner(IRunner):
     @override
