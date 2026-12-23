@@ -1,0 +1,1340 @@
+---
+"title": "Trial-level Early Stopping"
+"sidebar_label": "Trial-level Early Stopping"
+---
+
+import LinkButtons from "@site/src/components/LinkButtons.jsx";
+import CellOutput from "@site/src/components/CellOutput.jsx";
+import {PlotlyFigure} from "@site/src/components/Plotting.jsx";
+
+<LinkButtons
+  githubUrl="https://github.com/facebook/ax/blob/main/tutorials/early_stopping/early_stopping.ipynb"
+  colabUrl="https://colab.research.google.com/github/facebook/ax/blob/main/tutorials/early_stopping/early_stopping.ipynb"
+/>
+
+# Trial-level early stopping
+
+Trial-level early stopping aims to monitor the results of expensive evaluations with
+timeseries-like data and terminate those that are unlikely to produce promising results
+prior to completing that evaluation. This reduces computational waste, and enables the
+same amount of resources to explore more configurations. Early stopping is useful for
+expensive to evaluate problems where stepwise information is available on the way to the
+final measurement.
+
+Like the [Getting Started tutorial](../getting_started) we'll be minimizing the
+Hartmann6 function, but this time we've modified it to incorporate a new parameter $t$
+which allows the function to produce timeseries-like data where the value returned is
+closer and closer to Hartmann6's true value as $t$ increases. At $t = 100$ the function
+will simply return Hartmann6's unaltered value.
+
+$$
+
+f(x, t) = hartmann6(x) - log_2(t/100)
+
+$$
+
+While the function is synthetic, the workflow captures the intended principles for this
+tutorial and is similar to the process of training typical machine learning models.
+
+## Learning Objectives
+
+- Understand when time-series-like data can be used in an optimization experiment
+- Run a simple optimization experiment with early stopping
+- Configure details of an early stopping strategy
+- Analyze the results of the optimization
+
+## Prerequisites
+
+- Familiarity with Python and basic programming concepts
+- Understanding of [adaptive experimentation](../../intro-to-ae.mdx) and
+  [Bayesian optimization](../../intro-to-bo.mdx)
+- [Getting Started with Ax](../getting_started/index.mdx)
+
+## Step 1: Import Necessary Modules
+
+First, ensure you have all the necessary imports:
+
+```python
+import numpy as np
+from ax.api.client import Client
+from ax.api.configs import  RangeParameterConfig
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:17:06] ax.storage.sqa_store.with_db_settings_base: Ax SQL storage initialized with SQLAlchemy 1.4.17`
+}
+</CellOutput>
+
+## Step 2: Initialize the Client
+
+Create an instance of the `Client` to manage the state of your experiment.
+
+```python
+client = Client()
+```
+
+## Step 3: Configure the Experiment
+
+The `Client` instance can be configured with a series of `Config`s that define how the
+experiment will be run.
+
+The Hartmann6 problem is usually evaluated on the hypercube $x_i \in (0, 1)$, so we will
+define six identical `RangeParameterConfig`s with these bounds.
+
+You may specify additional features like parameter constraints to further refine the
+search space and parameter scaling to help navigate parameters with nonuniform effects.
+
+```python
+# Define six float parameters for the Hartmann6 function
+parameters = [
+    RangeParameterConfig(
+        name=f"x{i + 1}", parameter_type="float", bounds=(0, 1)
+    )
+    for i in range(6)
+]
+
+client.configure_experiment(parameters=parameters)
+```
+
+## Step 4: Configure Optimization
+
+Now, we must configure the objective for this optimization, which we do using
+`Client.configure_optimization`. This method expects a string `objective`, an expression
+containing either a single metric to maximize, a linear combination of metrics to
+maximize, or a tuple of multiple metrics to jointly maximize. These expressions are
+parsed using [SymPy](https://www.sympy.org/en/index.html). For example:
+
+- `"score"` would direct Ax to maximize a metric named score
+- `"-loss"` would direct Ax to Ax to minimize a metric named loss
+- `"task_0 + 0.5 * task_1"` would direct Ax to maximize the sum of two task scores,
+  downweighting task_1 by a factor of 0.5
+- `"score, -flops"` would direct Ax to simultaneously maximize score while minimizing
+  flops
+
+See these recipes for more information on configuring
+[objectives](../../recipes/multi-objective-optimization) and
+[outcome constraints](../../recipes/outcome-constraints).
+
+```python
+client.configure_optimization(objective="-hartmann6")
+```
+
+## Step 5: Run Trials with early stopping
+
+Here, we will configure the ask-tell loop.
+
+We begin by defining our Hartmann6 function as written above. Remember, this is just an
+example problem and any Python function can be substituted here.
+
+Then we will iteratively do the following:
+
+- Call `client.get_next_trials` to "ask" Ax for a parameterization to evaluate
+- Evaluate `hartmann6_curve` using those parameters in an inner loop to simulate the
+  generation of timeseries data
+- "Tell" Ax the partial result using `client.attach_data`
+- Query whether the trial should be stopped via `client.should_stop_trial_early`
+- Stop the underperforming trial and report back to Ax that is has been stopped
+
+This loop will run multiple trials to optimize the function.
+
+Ax will configure an EarlyStoppingStrategy when `should_stop_trial_early` is called for
+the first time. By default Ax uses a Percentile early stopping strategy which will
+terminate a trial early if its performance falls below a percentile threshold when
+compared to other trials at the same step. Early stopping can only occur after a minimum
+number of `progressions` to prevent premature early stopping. This validates that both
+enough data is gathered to make a decision and there is a minimum number of completed
+trials with curve data; these completed trials establish a baseline.
+
+```python
+# Hartmann6 function
+def hartmann6(x1, x2, x3, x4, x5, x6):
+    alpha = np.array([1.0, 1.2, 3.0, 3.2])
+    A = np.array(
+        [
+            [10, 3, 17, 3.5, 1.7, 8],
+            [0.05, 10, 17, 0.1, 8, 14],
+            [3, 3.5, 1.7, 10, 17, 8],
+            [17, 8, 0.05, 10, 0.1, 14],
+        ]
+    )
+    P = 10**-4 * np.array(
+        [
+            [1312, 1696, 5569, 124, 8283, 5886],
+            [2329, 4135, 8307, 3736, 1004, 9991],
+            [2348, 1451, 3522, 2883, 3047, 6650],
+            [4047, 8828, 8732, 5743, 1091, 381],
+        ]
+    )
+
+    outer = 0.0
+    for i in range(4):
+        inner = 0.0
+        for j, x in enumerate([x1, x2, x3, x4, x5, x6]):
+            inner += A[i, j] * (x - P[i, j]) ** 2
+        outer += alpha[i] * np.exp(-inner)
+    return -outer
+
+
+# Hartmann6 function with additional t term such that
+# hartmann6(X) == hartmann6_curve(X, t=100)
+def hartmann6_curve(x1, x2, x3, x4, x5, x6, t):
+    return hartmann6(x1, x2, x3, x4, x5, x6) - np.log2(t / 100)
+
+
+(
+    hartmann6(0.1, 0.45, 0.8, 0.25, 0.552, 1.0),
+    hartmann6_curve(0.1, 0.45, 0.8, 0.25, 0.552, 1.0, 100),
+)
+```
+
+<CellOutput>
+{
+`(np.float64(-0.4878737485613134), np.float64(-0.4878737485613134))`
+}
+</CellOutput>
+
+```python
+maximum_progressions = 100  # Observe hartmann6_curve over 100 progressions
+
+for _ in range(30):  # Run 30 rounds of trials
+    trials = client.get_next_trials(max_trials=3)
+    for trial_index, parameters in trials.items():
+        for t in range(1, maximum_progressions + 1):
+            raw_data = {"hartmann6": hartmann6_curve(t=t, **parameters)}
+
+            # On the final reading call complete_trial and break, else call attach_data
+            if t == maximum_progressions:
+                client.complete_trial(
+                    trial_index=trial_index, raw_data=raw_data, progression=t
+                )
+                break
+
+            client.attach_data(
+                trial_index=trial_index, raw_data=raw_data, progression=t
+            )
+
+            # If the trial is underperforming, stop it
+            if client.should_stop_trial_early(trial_index=trial_index):
+                client.mark_trial_early_stopped(trial_index=trial_index)
+                break
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:17:06] ax.api.client: GenerationStrategy(name='Center+Sobol+MBM:fast', nodes=[CenterGenerationNode(next_node_name='Sobol', use_existing_trials_for_initialization=True), GenerationNode(name='Sobol', generator_specs=[GeneratorSpec(generator_enum=Sobol, generator_key_override=None)], transition_criteria=[MinTrials(transition_to='MBM'), MinTrials(transition_to='MBM')], suggested_experiment_status=ExperimentStatus.INITIALIZATION, pausing_criteria=[MaxTrialsAwaitingData(threshold=5)]), GenerationNode(name='MBM', generator_specs=[GeneratorSpec(generator_enum=BoTorch, generator_key_override=None)], transition_criteria=None, suggested_experiment_status=ExperimentStatus.OPTIMIZATION, pausing_criteria=None)]) chosen based on user input and problem structure.
+[INFO 12-23 23:17:06] ax.api.client: Generated new trial 0 with parameters {'x1': 0.5, 'x2': 0.5, 'x3': 0.5, 'x4': 0.5, 'x5': 0.5, 'x6': 0.5} using GenerationNode CenterOfSearchSpace.
+[INFO 12-23 23:17:06] ax.api.client: Generated new trial 1 with parameters {'x1': 0.554087, 'x2': 0.914164, 'x3': 0.480873, 'x4': 0.93639, 'x5': 0.10801, 'x6': 0.038169} using GenerationNode Sobol.
+[INFO 12-23 23:17:06] ax.api.client: Generated new trial 2 with parameters {'x1': 0.260169, 'x2': 0.348618, 'x3': 0.770478, 'x4': 0.409976, 'x5': 0.757927, 'x6': 0.667208} using GenerationNode Sobol.
+[INFO 12-23 23:17:09] ax.api.client: Trial 0 marked COMPLETED.
+[INFO 12-23 23:17:12] ax.api.client: Trial 1 marked COMPLETED.
+[INFO 12-23 23:17:16] ax.api.client: Trial 2 marked COMPLETED.
+[INFO 12-23 23:17:16] ax.api.client: Generated new trial 3 with parameters {'x1': 0.131769, 'x2': 0.619817, 'x3': 0.22787, 'x4': 0.540104, 'x5': 0.543931, 'x6': 0.863862} using GenerationNode Sobol.
+[INFO 12-23 23:17:16] ax.api.client: Generated new trial 4 with parameters {'x1': 0.933493, 'x2': 0.17807, 'x3': 0.517362, 'x4': 0.050892, 'x5': 0.322725, 'x6': 0.492879} using GenerationNode Sobol.
+[WARNING 12-23 23:17:16] ax.api.client: 3 trials requested but only 2 could be generated.
+[INFO 12-23 23:17:19] ax.api.client: Trial 3 marked COMPLETED.
+[INFO 12-23 23:17:23] ax.api.client: Trial 4 marked COMPLETED.
+[INFO 12-23 23:17:24] ax.api.client: Generated new trial 5 with parameters {'x1': 0.603903, 'x2': 1.0, 'x3': 0.095811, 'x4': 1.0, 'x5': 0.656743, 'x6': 0.107834} using GenerationNode MBM.
+[WARNING 12-23 23:17:24] ax.api.client: 3 trials requested but only 1 could be generated.
+[INFO 12-23 23:17:24] ax.api.client: Trial 5 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.1121634923398163]
+- Thresholds: [3.0476714230036692]
+- Number of trials: [6]
+- Trial indices: [[0, 3, 1, 2, 4, 5]]
+[INFO 12-23 23:17:24] ax.api.client: Trial 5 marked EARLY_STOPPED.
+[INFO 12-23 23:17:25] ax.api.client: Generated new trial 6 with parameters {'x1': 0.631342, 'x2': 0.766778, 'x3': 0.801108, 'x4': 1.0, 'x5': 0.0, 'x6': 0.661311} using GenerationNode MBM.
+[INFO 12-23 23:17:25] ax.api.client: Generated new trial 7 with parameters {'x1': 0.540154, 'x2': 0.896261, 'x3': 0.157242, 'x4': 0.265218, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:25] ax.api.client: Generated new trial 8 with parameters {'x1': 0.555694, 'x2': 0.11154, 'x3': 0.154123, 'x4': 1.0, 'x5': 0.069584, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:26] ax.api.client: Trial 6 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.2600740879444747]
+- Thresholds: [3.071256979610112]
+- Number of trials: [7]
+- Trial indices: [[0, 5, 3, 1, 2, 6, 4]]
+[INFO 12-23 23:17:26] ax.api.client: Trial 6 marked EARLY_STOPPED.
+[INFO 12-23 23:17:30] ax.api.client: Trial 7 marked COMPLETED.
+[INFO 12-23 23:17:30] ax.api.client: Trial 8 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3188690039461215]
+- Thresholds: [3.071256979610112]
+- Number of trials: [9]
+- Trial indices: [[0, 4, 3, 2, 6, 8, 5, 1, 7]]
+[INFO 12-23 23:17:30] ax.api.client: Trial 8 marked EARLY_STOPPED.
+[INFO 12-23 23:17:31] ax.api.client: Generated new trial 9 with parameters {'x1': 0.598602, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:31] ax.api.client: Generated new trial 10 with parameters {'x1': 0.149906, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:31] ax.api.client: Generated new trial 11 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:32] ax.api.client: Trial 9 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.2732158126384197]
+- Thresholds: [3.091710235974964]
+- Number of trials: [10]
+- Trial indices: [[0, 4, 8, 1, 7, 6, 2, 3, 9, 5]]
+[INFO 12-23 23:17:32] ax.api.client: Trial 9 marked EARLY_STOPPED.
+[INFO 12-23 23:17:32] ax.api.client: Trial 10 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.287191168490316]
+- Thresholds: [3.1121634923398163]
+- Number of trials: [11]
+- Trial indices: [[0, 4, 8, 9, 3, 1, 7, 5, 2, 6, 10]]
+[INFO 12-23 23:17:32] ax.api.client: Trial 10 marked EARLY_STOPPED.
+[INFO 12-23 23:17:33] ax.api.client: Trial 11 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3168389820036976]
+- Thresholds: [3.115175856681836]
+- Number of trials: [12]
+- Trial indices: [[0, 9, 8, 10, 4, 1, 5, 3, 6, 2, 7, 11]]
+[INFO 12-23 23:17:33] ax.api.client: Trial 11 marked EARLY_STOPPED.
+[INFO 12-23 23:17:33] ax.api.client: Generated new trial 12 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:33] ax.api.client: Generated new trial 13 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 1.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:33] ax.api.client: Generated new trial 14 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:34] ax.api.client: Trial 12 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321601800518368]
+- Thresholds: [3.1181882210238556]
+- Number of trials: [13]
+- Trial indices: [[0, 10, 11, 9, 3, 1, 8, 2, 4, 7, 5, 12, 6]]
+[INFO 12-23 23:17:34] ax.api.client: Trial 12 marked EARLY_STOPPED.
+[INFO 12-23 23:17:34] ax.api.client: Trial 13 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321865109848851]
+- Thresholds: [3.189131154484165]
+- Number of trials: [14]
+- Trial indices: [[0, 11, 12, 3, 9, 1, 8, 10, 7, 2, 4, 6, 5, 13]]
+[INFO 12-23 23:17:34] ax.api.client: Trial 13 marked EARLY_STOPPED.
+[INFO 12-23 23:17:35] ax.api.client: Trial 14 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3161937420969143]
+- Thresholds: [3.2600740879444747]
+- Number of trials: [15]
+- Trial indices: [[0, 12, 3, 4, 13, 6, 9, 11, 2, 10, 8, 1, 14, 5, 7]]
+[INFO 12-23 23:17:35] ax.api.client: Trial 14 marked EARLY_STOPPED.
+[INFO 12-23 23:17:35] ax.api.client: Generated new trial 15 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:35] ax.api.client: Generated new trial 16 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 1.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:35] ax.api.client: Generated new trial 17 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:36] ax.api.client: Trial 15 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3216961560059537]
+- Thresholds: [3.266644950291447]
+- Number of trials: [16]
+- Trial indices: [[0, 13, 4, 3, 14, 5, 10, 12, 7, 15, 2, 6, 8, 9, 1, 11]]
+[INFO 12-23 23:17:36] ax.api.client: Trial 15 marked EARLY_STOPPED.
+[INFO 12-23 23:17:36] ax.api.client: Trial 16 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.32094149971751]
+- Thresholds: [3.2732158126384197]
+- Number of trials: [17]
+- Trial indices: [[0, 15, 1, 13, 11, 7, 4, 12, 9, 5, 16, 14, 2, 3, 8, 10, 6]]
+[INFO 12-23 23:17:36] ax.api.client: Trial 16 marked EARLY_STOPPED.
+[INFO 12-23 23:17:37] ax.api.client: Trial 17 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.315335710470887]
+- Thresholds: [3.280203490564368]
+- Number of trials: [18]
+- Trial indices: [[16, 15, 12, 14, 13, 5, 6, 1, 10, 7, 17, 8, 2, 9, 11, 4, 3, 0]]
+[INFO 12-23 23:17:37] ax.api.client: Trial 17 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:17:38] ax.api.client: Generated new trial 18 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 1.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:38] ax.api.client: Generated new trial 19 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:38] ax.api.client: Generated new trial 20 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:38] ax.api.client: Trial 18 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.294676371594597]
+- Thresholds: [3.287191168490316]
+- Number of trials: [19]
+- Trial indices: [[0, 7, 5, 6, 4, 1, 17, 16, 15, 8, 12, 10, 14, 9, 13, 3, 11, 18, 2]]
+[INFO 12-23 23:17:38] ax.api.client: Trial 18 marked EARLY_STOPPED.
+[INFO 12-23 23:17:39] ax.api.client: Trial 19 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321704721382977]
+- Thresholds: [3.2909337700424564]
+- Number of trials: [20]
+- Trial indices: [[0, 7, 17, 9, 18, 11, 16, 3, 1, 10, 2, 15, 5, 6, 4, 8, 12, 13, 14, 19]]
+[INFO 12-23 23:17:39] ax.api.client: Trial 19 marked EARLY_STOPPED.
+[INFO 12-23 23:17:39] ax.api.client: Trial 20 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3157849427224875]
+- Thresholds: [3.294676371594597]
+- Number of trials: [21]
+- Trial indices: [[0, 20, 8, 11, 5, 19, 17, 10, 7, 12, 9, 14, 4, 6, 3, 1, 2, 16, 13, 15, 18]]
+[INFO 12-23 23:17:39] ax.api.client: Trial 20 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:17:40] ax.api.client: Generated new trial 21 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:40] ax.api.client: Generated new trial 22 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:40] ax.api.client: Generated new trial 23 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 1.0, 'x4': 1.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:40] ax.api.client: Trial 21 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3216260961853656]
+- Thresholds: [3.305006041032742]
+- Number of trials: [22]
+- Trial indices: [[0, 7, 15, 3, 19, 20, 14, 13, 18, 1, 4, 10, 12, 6, 11, 5, 17, 2, 8, 9, 16, 21]]
+[INFO 12-23 23:17:40] ax.api.client: Trial 21 marked EARLY_STOPPED.
+[INFO 12-23 23:17:41] ax.api.client: Trial 22 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321673405666465]
+- Thresholds: [3.315335710470887]
+- Number of trials: [23]
+- Trial indices: [[0, 11, 9, 20, 12, 8, 13, 10, 21, 14, 16, 4, 5, 6, 1, 7, 17, 22, 2, 19, 18, 3, 15]]
+[INFO 12-23 23:17:41] ax.api.client: Trial 22 marked EARLY_STOPPED.
+[INFO 12-23 23:17:41] ax.api.client: Trial 23 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.32180468896613]
+- Thresholds: [3.315560326596687]
+- Number of trials: [24]
+- Trial indices: [[0, 14, 12, 18, 10, 21, 3, 19, 11, 4, 1, 22, 20, 8, 16, 17, 6, 15, 5, 9, 2, 23, 13, 7]]
+[INFO 12-23 23:17:41] ax.api.client: Trial 23 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:17:42] ax.api.client: Generated new trial 24 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:42] ax.api.client: Generated new trial 25 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 1.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:42] ax.api.client: Generated new trial 26 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 1.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:43] ax.api.client: Trial 24 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1776994197479733]
+- Thresholds: [2.8865823426472916]
+- Number of trials: [7]
+- Trial indices: [[0, 7, 3, 1, 2, 4, 24]]
+[INFO 12-23 23:17:43] ax.api.client: Trial 24 marked EARLY_STOPPED.
+[INFO 12-23 23:17:43] ax.api.client: Trial 25 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.320860044276492]
+- Thresholds: [3.315560326596687]
+- Number of trials: [26]
+- Trial indices: [[0, 23, 24, 22, 19, 17, 21, 20, 16, 14, 13, 12, 18, 1, 15, 11, 7, 5, 2, 6, 9, 4, 25, 3, 8, 10]]
+[INFO 12-23 23:17:44] ax.api.client: Trial 25 marked EARLY_STOPPED.
+[INFO 12-23 23:17:44] ax.api.client: Trial 26 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3219259121492457]
+- Thresholds: [3.3157849427224875]
+- Number of trials: [27]
+- Trial indices: [[0, 24, 23, 22, 18, 20, 19, 21, 11, 12, 15, 13, 1, 14, 17, 16, 8, 10, 26, 4, 6, 5, 9, 25, 3, 2, 7]]
+[INFO 12-23 23:17:44] ax.api.client: Trial 26 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:17:45] ax.api.client: Generated new trial 27 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 1.0, 'x4': 1.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:45] ax.api.client: Generated new trial 28 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 1.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:45] ax.api.client: Generated new trial 29 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 1.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:45] ax.api.client: Trial 27 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1561371352920684]
+- Thresholds: [2.9101678992537345]
+- Number of trials: [8]
+- Trial indices: [[0, 24, 3, 4, 7, 1, 2, 27]]
+[INFO 12-23 23:17:45] ax.api.client: Trial 27 marked EARLY_STOPPED.
+[INFO 12-23 23:17:46] ax.api.client: Trial 28 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.159227066889113]
+- Thresholds: [2.9337534558601774]
+- Number of trials: [9]
+- Trial indices: [[0, 3, 24, 4, 1, 2, 28, 7, 27]]
+[INFO 12-23 23:17:46] ax.api.client: Trial 28 marked EARLY_STOPPED.
+[INFO 12-23 23:17:47] ax.api.client: Trial 29 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3217934929489674]
+- Thresholds: [3.315560326596687]
+- Number of trials: [30]
+- Trial indices: [[0, 26, 3, 4, 24, 25, 7, 6, 23, 5, 21, 9, 1, 19, 22, 8, 12, 18, 16, 17, 11, 2, 14, 13, 10, 20, 27, 15, 28, 29]]
+[INFO 12-23 23:17:47] ax.api.client: Trial 29 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[NumericalWarning('A not p.d., added jitter of 1.0e-08 to the diagonal'), OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .'), NumericalWarning('A not p.d., added jitter of 1.0e-08 to the diagonal')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:17:48] ax.api.client: Generated new trial 30 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:48] ax.api.client: Generated new trial 31 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.473979, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:48] ax.api.client: Generated new trial 32 with parameters {'x1': 0.0, 'x2': 0.411434, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:48] ax.api.client: Trial 30 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3209094320336052]
+- Thresholds: [3.3157849427224875]
+- Number of trials: [31]
+- Trial indices: [[0, 4, 26, 29, 24, 1, 7, 8, 23, 12, 9, 10, 22, 21, 3, 6, 13, 2, 11, 19, 16, 18, 17, 20, 5, 27, 25, 30, 28, 14, 15]]
+[INFO 12-23 23:17:48] ax.api.client: Trial 30 marked EARLY_STOPPED.
+[INFO 12-23 23:17:49] ax.api.client: Trial 31 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1757257376077828]
+- Thresholds: [2.957219076567049]
+- Number of trials: [10]
+- Trial indices: [[27, 24, 1, 4, 31, 0, 7, 28, 2, 3]]
+[INFO 12-23 23:17:49] ax.api.client: Trial 31 marked EARLY_STOPPED.
+[INFO 12-23 23:17:50] ax.api.client: Trial 32 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3206311882976527]
+- Thresholds: [3.3157849427224875]
+- Number of trials: [33]
+- Trial indices: [[0, 32, 29, 31, 5, 6, 7, 4, 8, 12, 11, 14, 27, 10, 3, 9, 18, 22, 1, 19, 21, 25, 23, 24, 17, 2, 20, 16, 28, 26, 13, 15, 30]]
+[INFO 12-23 23:17:50] ax.api.client: Trial 32 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:17:51] ax.api.client: Generated new trial 33 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.197486} using GenerationNode MBM.
+[INFO 12-23 23:17:51] ax.api.client: Generated new trial 34 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.184835} using GenerationNode MBM.
+[INFO 12-23 23:17:51] ax.api.client: Generated new trial 35 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.310782} using GenerationNode MBM.
+[INFO 12-23 23:17:52] ax.api.client: Trial 33 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.177471563626588]
+- Thresholds: [2.980684697273921]
+- Number of trials: [11]
+- Trial indices: [[0, 31, 4, 1, 7, 28, 27, 24, 3, 2, 33]]
+[INFO 12-23 23:17:52] ax.api.client: Trial 33 marked EARLY_STOPPED.
+[INFO 12-23 23:17:52] ax.api.client: Trial 34 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3174801320614313]
+- Thresholds: [3.3157849427224875]
+- Number of trials: [35]
+- Trial indices: [[0, 31, 30, 32, 28, 1, 33, 12, 26, 15, 27, 16, 14, 9, 6, 4, 17, 8, 23, 5, 22, 10, 11, 24, 25, 13, 3, 19, 18, 20, 2, 21, 7, 34, 29]]
+[INFO 12-23 23:17:52] ax.api.client: Trial 34 marked EARLY_STOPPED.
+[INFO 12-23 23:17:53] ax.api.client: Trial 35 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3195868613742405]
+- Thresholds: [3.3159893424097007]
+- Number of trials: [36]
+- Trial indices: [[0, 30, 31, 33, 5, 7, 6, 29, 11, 27, 1, 12, 13, 14, 4, 28, 24, 25, 26, 3, 15, 8, 18, 10, 20, 19, 2, 22, 17, 16, 21, 23, 9, 32, 35, 34]]
+[INFO 12-23 23:17:53] ax.api.client: Trial 35 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:17:54] ax.api.client: Generated new trial 36 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.378774, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:54] ax.api.client: Generated new trial 37 with parameters {'x1': 0.0, 'x2': 0.579944, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:54] ax.api.client: Generated new trial 38 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.351709, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:17:54] ax.api.client: Trial 36 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.17643260581952]
+- Thresholds: [3.0684109162829944]
+- Number of trials: [12]
+- Trial indices: [[0, 33, 31, 7, 28, 1, 4, 27, 2, 24, 3, 36]]
+[INFO 12-23 23:17:54] ax.api.client: Trial 36 marked EARLY_STOPPED.
+[INFO 12-23 23:17:55] ax.api.client: Trial 37 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3157978082994095]
+- Thresholds: [3.3157913755109485]
+- Number of trials: [38]
+- Trial indices: [[35, 36, 7, 5, 34, 6, 33, 32, 31, 9, 8, 1, 30, 11, 29, 4, 12, 10, 14, 28, 15, 19, 24, 3, 23, 17, 25, 2, 26, 27, 13, 16, 21, 20, 22, 18, 37, 0]]
+[INFO 12-23 23:17:55] ax.api.client: Trial 37 marked EARLY_STOPPED.
+[INFO 12-23 23:17:56] ax.api.client: Trial 38 should be stopped early: Trial objective values at progressions in [12.00, 12.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [12.0]
+- Underperforms: [True]
+- Trial objective values: [2.9648572241419693]
+- Thresholds: [2.761051460563433]
+- Number of trials: [7]
+- Trial indices: [[0, 3, 1, 4, 2, 7, 38]]
+[INFO 12-23 23:17:56] ax.api.client: Trial 38 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed on the second try, after generating a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+[INFO 12-23 23:17:58] ax.api.client: Generated new trial 39 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.302619, 'x5': 0.0, 'x6': 0.114211} using GenerationNode MBM.
+[INFO 12-23 23:17:58] ax.api.client: Generated new trial 40 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.258195, 'x5': 1.0, 'x6': 0.094297} using GenerationNode MBM.
+[INFO 12-23 23:17:58] ax.api.client: Generated new trial 41 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.302711, 'x5': 0.0, 'x6': 0.095706} using GenerationNode MBM.
+[INFO 12-23 23:17:59] ax.api.client: Trial 39 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1064496556856307]
+- Thresholds: [3.0984188809557294]
+- Number of trials: [14]
+- Trial indices: [[39, 0, 4, 7, 24, 27, 3, 31, 28, 1, 2, 33, 38, 36]]
+[INFO 12-23 23:17:59] ax.api.client: Trial 39 marked EARLY_STOPPED.
+[INFO 12-23 23:17:59] ax.api.client: Trial 40 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3219166362160784]
+- Thresholds: [3.3157849427224875]
+- Number of trials: [41]
+- Trial indices: [[0, 8, 7, 9, 5, 37, 39, 6, 13, 10, 12, 11, 14, 16, 38, 35, 36, 34, 15, 4, 19, 17, 25, 27, 3, 23, 22, 24, 18, 1, 21, 20, 32, 28, 2, 30, 31, 26, 33, 29, 40]]
+[INFO 12-23 23:17:59] ax.api.client: Trial 40 marked EARLY_STOPPED.
+[INFO 12-23 23:18:00] ax.api.client: Trial 41 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3159195835441793]
+- Thresholds: [3.3157913755109485]
+- Number of trials: [42]
+- Trial indices: [[0, 9, 38, 22, 20, 8, 19, 23, 37, 21, 36, 1, 18, 4, 10, 35, 7, 33, 12, 6, 34, 17, 5, 14, 29, 30, 2, 31, 32, 16, 25, 3, 11, 15, 24, 27, 13, 28, 26, 39, 41, 40]]
+[INFO 12-23 23:18:00] ax.api.client: Trial 41 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+[INFO 12-23 23:18:02] ax.api.client: Generated new trial 42 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.09025} using GenerationNode MBM.
+[INFO 12-23 23:18:02] ax.api.client: Generated new trial 43 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.073728} using GenerationNode MBM.
+[INFO 12-23 23:18:02] ax.api.client: Generated new trial 44 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.085872} using GenerationNode MBM.
+[INFO 12-23 23:18:03] ax.api.client: Trial 42 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1781172686244026]
+- Thresholds: [3.1064496556856307]
+- Number of trials: [15]
+- Trial indices: [[0, 39, 24, 36, 1, 3, 38, 27, 4, 28, 7, 2, 31, 42, 33]]
+[INFO 12-23 23:18:03] ax.api.client: Trial 42 marked EARLY_STOPPED.
+[INFO 12-23 23:18:04] ax.api.client: Trial 43 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.177041076829671]
+- Thresholds: [3.1312933954888496]
+- Number of trials: [16]
+- Trial indices: [[0, 42, 7, 39, 1, 24, 27, 38, 4, 31, 36, 33, 43, 2, 3, 28]]
+[INFO 12-23 23:18:04] ax.api.client: Trial 43 marked EARLY_STOPPED.
+[INFO 12-23 23:18:04] ax.api.client: Trial 44 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321707129731759]
+- Thresholds: [3.3157849427224875]
+- Number of trials: [45]
+- Trial indices: [[0, 40, 39, 5, 42, 38, 13, 3, 36, 35, 14, 33, 11, 37, 15, 17, 1, 22, 20, 9, 21, 29, 23, 31, 18, 32, 8, 30, 34, 6, 16, 12, 19, 2, 25, 24, 44, 7, 43, 4, 41, 10, 28, 27, 26]]
+[INFO 12-23 23:18:04] ax.api.client: Trial 44 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[NumericalWarning('A not p.d., added jitter of 1.0e-08 to the diagonal'), OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .'), NumericalWarning('A not p.d., added jitter of 1.0e-08 to the diagonal')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:18:06] ax.api.client: Generated new trial 45 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.40561, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:06] ax.api.client: Generated new trial 46 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.6063, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:06] ax.api.client: Generated new trial 47 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 1.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:07] ax.api.client: Trial 45 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.163852793941381]
+- Thresholds: [3.1561371352920684]
+- Number of trials: [17]
+- Trial indices: [[0, 42, 39, 38, 43, 1, 33, 36, 27, 3, 28, 7, 31, 45, 4, 2, 24]]
+[INFO 12-23 23:18:07] ax.api.client: Trial 45 marked EARLY_STOPPED.
+[INFO 12-23 23:18:08] ax.api.client: Trial 46 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1779412688061095]
+- Thresholds: [3.1576821010905904]
+- Number of trials: [18]
+- Trial indices: [[0, 45, 43, 7, 42, 39, 1, 38, 3, 28, 36, 4, 46, 33, 31, 24, 27, 2]]
+[INFO 12-23 23:18:08] ax.api.client: Trial 46 marked EARLY_STOPPED.
+[INFO 12-23 23:18:09] ax.api.client: Trial 47 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321911002721988]
+- Thresholds: [3.3157028675484126]
+- Number of trials: [48]
+- Trial indices: [[46, 44, 7, 6, 42, 43, 5, 41, 39, 4, 1, 40, 8, 9, 38, 10, 12, 35, 11, 15, 13, 34, 17, 33, 36, 37, 14, 16, 31, 3, 30, 32, 20, 26, 23, 24, 19, 22, 2, 28, 18, 27, 29, 47, 25, 0, 21, 45]]
+[INFO 12-23 23:18:09] ax.api.client: Trial 47 marked EARLY_STOPPED.
+[INFO 12-23 23:18:10] ax.api.client: Generated new trial 48 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:10] ax.api.client: Generated new trial 49 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.079659} using GenerationNode MBM.
+[INFO 12-23 23:18:10] ax.api.client: Generated new trial 50 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.064732} using GenerationNode MBM.
+[INFO 12-23 23:18:11] ax.api.client: Trial 48 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3219257614976545]
+- Thresholds: [3.3157849427224875]
+- Number of trials: [49]
+- Trial indices: [[0, 46, 43, 44, 42, 40, 4, 6, 37, 9, 8, 10, 5, 39, 7, 41, 38, 12, 15, 13, 32, 29, 28, 30, 31, 34, 33, 35, 11, 3, 1, 36, 2, 21, 19, 22, 45, 47, 20, 23, 17, 18, 24, 26, 25, 14, 27, 48, 16]]
+[INFO 12-23 23:18:11] ax.api.client: Trial 48 marked EARLY_STOPPED.
+[INFO 12-23 23:18:12] ax.api.client: Trial 49 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321426840912006]
+- Thresholds: [3.3157913755109485]
+- Number of trials: [50]
+- Trial indices: [[0, 48, 46, 7, 9, 45, 44, 5, 8, 41, 42, 1, 43, 6, 4, 10, 12, 38, 13, 37, 36, 33, 17, 35, 39, 40, 11, 14, 16, 32, 34, 15, 20, 28, 26, 21, 27, 19, 29, 2, 31, 3, 47, 49, 24, 25, 22, 23, 18, 30]]
+[INFO 12-23 23:18:12] ax.api.client: Trial 49 marked EARLY_STOPPED.
+[INFO 12-23 23:18:13] ax.api.client: Trial 50 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3199670616982813]
+- Thresholds: [3.3157978082994095]
+- Number of trials: [51]
+- Trial indices: [[0, 45, 6, 14, 4, 46, 13, 15, 44, 16, 17, 21, 42, 43, 18, 20, 19, 1, 23, 41, 5, 29, 7, 9, 28, 25, 3, 40, 24, 39, 11, 22, 27, 38, 12, 26, 10, 37, 31, 30, 8, 36, 50, 2, 33, 34, 35, 32, 48, 47, 49]]
+[INFO 12-23 23:18:13] ax.api.client: Trial 50 marked EARLY_STOPPED.
+[INFO 12-23 23:18:14] ax.api.client: Generated new trial 51 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.274103, 'x5': 1.0, 'x6': 0.10359} using GenerationNode MBM.
+[INFO 12-23 23:18:14] ax.api.client: Generated new trial 52 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.281507, 'x5': 0.0, 'x6': 0.104503} using GenerationNode MBM.
+[INFO 12-23 23:18:14] ax.api.client: Generated new trial 53 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.246342, 'x5': 1.0, 'x6': 0.0977} using GenerationNode MBM.
+[INFO 12-23 23:18:15] ax.api.client: Trial 51 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3195693763848144]
+- Thresholds: [3.3158586959217944]
+- Number of trials: [52]
+- Trial indices: [[8, 50, 45, 47, 23, 0, 12, 25, 49, 26, 30, 16, 14, 43, 7, 27, 24, 17, 42, 10, 35, 5, 11, 13, 22, 31, 32, 29, 1, 44, 3, 28, 33, 15, 19, 41, 39, 9, 6, 37, 36, 2, 38, 4, 40, 51, 46, 48, 18, 21, 20, 34]]
+[INFO 12-23 23:18:15] ax.api.client: Trial 51 marked EARLY_STOPPED.
+[INFO 12-23 23:18:16] ax.api.client: Trial 52 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.16391764170837]
+- Thresholds: [3.159227066889113]
+- Number of trials: [19]
+- Trial indices: [[0, 52, 46, 28, 3, 1, 45, 4, 43, 31, 33, 27, 24, 38, 42, 36, 2, 39, 7]]
+[INFO 12-23 23:18:16] ax.api.client: Trial 52 marked EARLY_STOPPED.
+[INFO 12-23 23:18:16] ax.api.client: Trial 53 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3198501521556545]
+- Thresholds: [3.3158586959217944]
+- Number of trials: [54]
+- Trial indices: [[0, 10, 48, 8, 49, 47, 25, 24, 31, 28, 12, 29, 4, 1, 45, 27, 9, 22, 42, 43, 32, 3, 14, 23, 21, 11, 44, 15, 30, 46, 13, 41, 20, 17, 2, 35, 19, 37, 5, 16, 34, 50, 18, 51, 52, 53, 26, 36, 39, 6, 38, 33, 7, 40]]
+[INFO 12-23 23:18:16] ax.api.client: Trial 53 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:18:18] ax.api.client: Generated new trial 54 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.071995} using GenerationNode MBM.
+[INFO 12-23 23:18:18] ax.api.client: Generated new trial 55 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.074514} using GenerationNode MBM.
+[INFO 12-23 23:18:18] ax.api.client: Generated new trial 56 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.259896, 'x5': 1.0, 'x6': 0.09527} using GenerationNode MBM.
+[INFO 12-23 23:18:19] ax.api.client: Trial 54 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3215702466499315]
+- Thresholds: [3.3159195835441793]
+- Number of trials: [55]
+- Trial indices: [[54, 51, 27, 49, 32, 50, 10, 28, 33, 9, 35, 4, 13, 46, 48, 26, 3, 25, 47, 1, 34, 6, 5, 15, 16, 14, 39, 12, 36, 8, 38, 24, 37, 23, 17, 45, 22, 43, 44, 21, 20, 2, 53, 7, 40, 42, 19, 18, 41, 30, 31, 52, 29, 11, 0]]
+[INFO 12-23 23:18:19] ax.api.client: Trial 54 marked EARLY_STOPPED.
+[INFO 12-23 23:18:19] ax.api.client: Trial 55 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1773472985236477]
+- Thresholds: [3.161539930415247]
+- Number of trials: [20]
+- Trial indices: [[55, 3, 39, 24, 2, 1, 7, 42, 38, 33, 43, 4, 46, 52, 27, 28, 0, 45, 31, 36]]
+[INFO 12-23 23:18:19] ax.api.client: Trial 55 marked EARLY_STOPPED.
+[INFO 12-23 23:18:20] ax.api.client: Trial 56 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3213334078073617]
+- Thresholds: [3.3159195835441793]
+- Number of trials: [57]
+- Trial indices: [[0, 20, 29, 21, 27, 5, 38, 51, 37, 34, 23, 8, 1, 50, 52, 35, 18, 48, 49, 25, 47, 32, 4, 17, 9, 10, 36, 30, 7, 11, 19, 28, 3, 31, 14, 12, 42, 41, 40, 24, 56, 22, 33, 13, 6, 54, 53, 55, 44, 39, 26, 2, 46, 15, 16, 43, 45]]
+[INFO 12-23 23:18:20] ax.api.client: Trial 56 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[NumericalWarning('A not p.d., added jitter of 1.0e-08 to the diagonal'), OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/linear_operator/utils/cholesky.py:41: NumericalWarning: A not p.d., added jitter of 1.0e-08 to the diagonal
+  warnings.warn(
+[INFO 12-23 23:18:22] ax.api.client: Generated new trial 57 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.315145, 'x5': 0.0, 'x6': 0.112644} using GenerationNode MBM.
+[INFO 12-23 23:18:22] ax.api.client: Generated new trial 58 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.260272, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:22] ax.api.client: Generated new trial 59 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.21821, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:23] ax.api.client: Trial 57 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3183058947313904]
+- Thresholds: [3.3160566628205466]
+- Number of trials: [58]
+- Trial indices: [[0, 26, 27, 7, 55, 54, 31, 6, 32, 33, 51, 53, 5, 52, 47, 48, 4, 12, 49, 21, 38, 50, 36, 35, 34, 13, 10, 20, 11, 22, 9, 1, 42, 15, 18, 16, 44, 17, 45, 3, 57, 8, 56, 30, 41, 23, 43, 24, 14, 46, 2, 37, 39, 28, 40, 19, 25, 29]]
+[INFO 12-23 23:18:23] ax.api.client: Trial 57 marked EARLY_STOPPED.
+[INFO 12-23 23:18:24] ax.api.client: Trial 58 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3196034882386765]
+- Thresholds: [3.3161937420969143]
+- Number of trials: [59]
+- Trial indices: [[0, 17, 57, 55, 15, 41, 4, 40, 16, 43, 12, 1, 14, 54, 13, 53, 27, 30, 8, 31, 28, 52, 21, 36, 23, 25, 42, 9, 24, 29, 11, 10, 34, 2, 20, 19, 37, 6, 26, 56, 39, 58, 35, 47, 45, 18, 5, 7, 3, 22, 38, 49, 51, 44, 46, 33, 32, 48, 50]]
+[INFO 12-23 23:18:24] ax.api.client: Trial 58 marked EARLY_STOPPED.
+[INFO 12-23 23:18:24] ax.api.client: Trial 59 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.32041362104651]
+- Thresholds: [3.316516362050306]
+- Number of trials: [60]
+- Trial indices: [[0, 57, 58, 29, 38, 39, 37, 4, 30, 56, 55, 7, 54, 42, 6, 5, 44, 28, 36, 1, 43, 10, 9, 23, 25, 33, 45, 27, 26, 8, 34, 35, 11, 3, 21, 24, 22, 51, 47, 46, 53, 20, 12, 13, 49, 16, 52, 41, 19, 32, 40, 31, 59, 18, 2, 50, 17, 15, 14, 48]]
+[INFO 12-23 23:18:24] ax.api.client: Trial 59 marked EARLY_STOPPED.
+[INFO 12-23 23:18:28] ax.api.client: Generated new trial 60 with parameters {'x1': 0.701397, 'x2': 1.0, 'x3': 0.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:28] ax.api.client: Generated new trial 61 with parameters {'x1': 0.692489, 'x2': 0.0, 'x3': 1.0, 'x4': 0.0, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:28] ax.api.client: Generated new trial 62 with parameters {'x1': 0.510233, 'x2': 1.0, 'x3': 1.0, 'x4': 0.0, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:29] ax.api.client: Trial 60 should be stopped early: Trial objective values at progressions in [12.00, 12.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [12.0]
+- Underperforms: [True]
+- Trial objective values: [3.0362904969786437]
+- Thresholds: [2.7846370171698758]
+- Number of trials: [8]
+- Trial indices: [[0, 1, 38, 3, 2, 7, 60, 4]]
+[INFO 12-23 23:18:29] ax.api.client: Trial 60 marked EARLY_STOPPED.
+[INFO 12-23 23:18:30] ax.api.client: Trial 61 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3217913334398705]
+- Thresholds: [3.316516362050306]
+- Number of trials: [62]
+- Trial indices: [[0, 42, 60, 43, 38, 58, 4, 49, 8, 9, 1, 36, 37, 48, 51, 50, 21, 22, 19, 20, 46, 55, 56, 5, 35, 33, 32, 34, 6, 16, 7, 18, 57, 11, 47, 52, 24, 25, 53, 14, 54, 41, 61, 44, 39, 40, 59, 12, 13, 3, 31, 23, 45, 26, 28, 27, 29, 10, 15, 30, 2, 17]]
+[INFO 12-23 23:18:30] ax.api.client: Trial 61 marked EARLY_STOPPED.
+[INFO 12-23 23:18:30] ax.api.client: Trial 62 should be stopped early: Trial objective values at progressions in [12.00, 12.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [12.0]
+- Underperforms: [True]
+- Trial objective values: [2.9729091018843494]
+- Thresholds: [2.8082225737763187]
+- Number of trials: [9]
+- Trial indices: [[0, 60, 1, 4, 38, 62, 2, 7, 3]]
+[INFO 12-23 23:18:30] ax.api.client: Trial 62 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[NumericalWarning('A not p.d., added jitter of 1.0e-08 to the diagonal'), OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+[INFO 12-23 23:18:33] ax.api.client: Generated new trial 63 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.399883, 'x5': 1.0, 'x6': 0.124951} using GenerationNode MBM.
+[INFO 12-23 23:18:33] ax.api.client: Generated new trial 64 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.429104, 'x5': 1.0, 'x6': 0.12132} using GenerationNode MBM.
+[INFO 12-23 23:18:33] ax.api.client: Generated new trial 65 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.425916, 'x5': 0.0, 'x6': 0.119229} using GenerationNode MBM.
+[INFO 12-23 23:18:34] ax.api.client: Trial 63 should be stopped early: Trial objective values at progressions in [12.00, 12.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [12.0]
+- Underperforms: [True]
+- Trial objective values: [2.9500126950717442]
+- Thresholds: [2.83168819448319]
+- Number of trials: [10]
+- Trial indices: [[4, 3, 38, 2, 62, 60, 63, 0, 7, 1]]
+[INFO 12-23 23:18:34] ax.api.client: Trial 63 marked EARLY_STOPPED.
+[INFO 12-23 23:18:35] ax.api.client: Trial 64 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321909857300627]
+- Thresholds: [3.3161937420969143]
+- Number of trials: [65]
+- Trial indices: [[0, 61, 59, 60, 7, 6, 9, 10, 58, 56, 8, 11, 55, 13, 57, 12, 4, 1, 53, 54, 17, 14, 23, 48, 19, 20, 50, 16, 18, 52, 51, 15, 21, 49, 47, 24, 22, 28, 26, 25, 3, 45, 44, 29, 46, 5, 63, 36, 35, 33, 2, 40, 38, 62, 37, 32, 31, 41, 34, 39, 43, 30, 42, 27, 64]]
+[INFO 12-23 23:18:35] ax.api.client: Trial 64 marked EARLY_STOPPED.
+[INFO 12-23 23:18:35] ax.api.client: Trial 65 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3182003243065616]
+- Thresholds: [3.316516362050306]
+- Number of trials: [66]
+- Trial indices: [[0, 62, 12, 9, 8, 59, 61, 31, 34, 37, 60, 35, 36, 58, 1, 57, 33, 38, 15, 14, 13, 56, 39, 41, 55, 20, 17, 54, 32, 3, 4, 16, 51, 53, 52, 19, 30, 18, 43, 40, 7, 50, 28, 63, 11, 10, 24, 26, 47, 45, 46, 44, 22, 2, 49, 21, 23, 5, 48, 6, 29, 27, 25, 42, 64, 65]]
+[INFO 12-23 23:18:35] ax.api.client: Trial 65 marked EARLY_STOPPED.
+[INFO 12-23 23:18:37] ax.api.client: Generated new trial 66 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.438902, 'x5': 0.0, 'x6': 0.115953} using GenerationNode MBM.
+[INFO 12-23 23:18:37] ax.api.client: Generated new trial 67 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 1.0, 'x4': 1.0, 'x5': 1.0, 'x6': 1.0} using GenerationNode MBM.
+[INFO 12-23 23:18:37] ax.api.client: Generated new trial 68 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.446915, 'x5': 1.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:38] ax.api.client: Trial 66 should be stopped early: Trial objective values at progressions in [12.00, 12.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [12.0]
+- Underperforms: [True]
+- Trial objective values: [2.926306246820331]
+- Thresholds: [2.855153815190062]
+- Number of trials: [11]
+- Trial indices: [[0, 66, 63, 38, 62, 3, 2, 1, 7, 4, 60]]
+[INFO 12-23 23:18:38] ax.api.client: Trial 66 marked EARLY_STOPPED.
+[INFO 12-23 23:18:39] ax.api.client: Trial 67 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3218624512812904]
+- Thresholds: [3.316516362050306]
+- Number of trials: [68]
+- Trial indices: [[0, 9, 6, 7, 59, 24, 61, 22, 60, 66, 65, 58, 56, 21, 23, 26, 3, 27, 8, 10, 57, 1, 28, 25, 19, 20, 29, 52, 54, 51, 53, 55, 50, 48, 47, 49, 32, 13, 12, 11, 15, 35, 31, 45, 30, 36, 62, 40, 2, 41, 4, 17, 14, 39, 38, 43, 42, 37, 18, 16, 46, 44, 34, 33, 63, 64, 5, 67]]
+[INFO 12-23 23:18:39] ax.api.client: Trial 67 marked EARLY_STOPPED.
+[INFO 12-23 23:18:40] ax.api.client: Trial 68 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3219144636196707]
+- Thresholds: [3.3168389820036976]
+- Number of trials: [69]
+- Trial indices: [[0, 8, 35, 62, 9, 11, 32, 31, 61, 12, 59, 13, 34, 37, 4, 30, 60, 1, 36, 38, 29, 7, 51, 16, 27, 54, 28, 56, 57, 58, 15, 14, 55, 40, 41, 39, 3, 18, 6, 53, 52, 10, 46, 63, 47, 66, 45, 23, 49, 2, 21, 19, 42, 48, 22, 44, 50, 24, 17, 5, 43, 20, 26, 25, 64, 68, 33, 67, 65]]
+[INFO 12-23 23:18:40] ax.api.client: Trial 68 marked EARLY_STOPPED.
+[INFO 12-23 23:18:42] ax.api.client: Generated new trial 69 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.442012, 'x5': 0.0, 'x6': 0.121511} using GenerationNode MBM.
+[INFO 12-23 23:18:42] ax.api.client: Generated new trial 70 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.410184, 'x5': 1.0, 'x6': 0.122803} using GenerationNode MBM.
+[INFO 12-23 23:18:42] ax.api.client: Generated new trial 71 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 1.0, 'x4': 1.0, 'x5': 0.0, 'x6': 0.845649} using GenerationNode MBM.
+[INFO 12-23 23:18:42] ax.api.client: Trial 69 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1788489197959025]
+- Thresholds: [3.159227066889113]
+- Number of trials: [25]
+- Trial indices: [[63, 7, 62, 60, 27, 52, 1, 55, 4, 24, 42, 36, 38, 43, 33, 2, 31, 45, 46, 3, 28, 39, 69, 66, 0]]
+[INFO 12-23 23:18:42] ax.api.client: Trial 69 marked EARLY_STOPPED.
+[INFO 12-23 23:18:43] ax.api.client: Trial 70 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.321265874289517]
+- Thresholds: [3.3168389820036976]
+- Number of trials: [71]
+- Trial indices: [[0, 67, 65, 10, 8, 11, 66, 12, 64, 6, 7, 17, 62, 63, 13, 5, 14, 15, 61, 1, 59, 16, 56, 58, 22, 25, 23, 19, 60, 21, 18, 20, 24, 57, 26, 55, 53, 28, 27, 4, 31, 54, 42, 45, 47, 38, 39, 41, 36, 37, 49, 2, 40, 3, 35, 48, 34, 50, 51, 33, 52, 30, 32, 29, 43, 46, 70, 44, 69, 9, 68]]
+[INFO 12-23 23:18:43] ax.api.client: Trial 70 marked EARLY_STOPPED.
+[INFO 12-23 23:18:44] ax.api.client: Trial 71 should be stopped early: Trial objective values at progressions in [12.00, 12.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [12.0]
+- Underperforms: [True]
+- Trial objective values: [2.976055320160268]
+- Thresholds: [2.8907300310051967]
+- Number of trials: [12]
+- Trial indices: [[0, 3, 66, 4, 63, 7, 62, 1, 2, 38, 60, 71]]
+[INFO 12-23 23:18:44] ax.api.client: Trial 71 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+[INFO 12-23 23:18:47] ax.api.client: Generated new trial 72 with parameters {'x1': 1.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.429818, 'x5': 0.0, 'x6': 0.037187} using GenerationNode MBM.
+[INFO 12-23 23:18:47] ax.api.client: Generated new trial 73 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.43764, 'x5': 1.0, 'x6': 0.085944} using GenerationNode MBM.
+[INFO 12-23 23:18:47] ax.api.client: Generated new trial 74 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 1.0, 'x5': 1.0, 'x6': 0.733364} using GenerationNode MBM.
+[INFO 12-23 23:18:47] ax.api.client: Trial 72 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3191055369409677]
+- Thresholds: [3.3168389820036976]
+- Number of trials: [73]
+- Trial indices: [[70, 65, 16, 15, 27, 26, 69, 71, 66, 3, 60, 62, 63, 14, 12, 31, 33, 25, 23, 52, 54, 56, 55, 58, 61, 59, 57, 1, 30, 28, 29, 4, 37, 50, 48, 46, 42, 13, 11, 10, 22, 20, 43, 24, 47, 45, 51, 39, 19, 17, 53, 8, 40, 41, 49, 18, 35, 32, 9, 21, 36, 34, 38, 44, 7, 67, 0, 64, 5, 68, 72, 6, 2]]
+[INFO 12-23 23:18:47] ax.api.client: Trial 72 marked EARLY_STOPPED.
+[INFO 12-23 23:18:48] ax.api.client: Trial 73 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1792815993814902]
+- Thresholds: [3.159227066889113]
+- Number of trials: [27]
+- Trial indices: [[0, 73, 69, 3, 46, 42, 39, 45, 38, 36, 62, 33, 1, 66, 60, 28, 2, 24, 31, 4, 52, 7, 63, 71, 43, 27, 55]]
+[INFO 12-23 23:18:48] ax.api.client: Trial 73 marked EARLY_STOPPED.
+[INFO 12-23 23:18:49] ax.api.client: Trial 74 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3219268739403494]
+- Thresholds: [3.3168389820036976]
+- Number of trials: [75]
+- Trial indices: [[0, 71, 12, 69, 9, 10, 11, 13, 16, 20, 17, 18, 8, 70, 15, 14, 19, 67, 65, 1, 27, 25, 5, 26, 28, 22, 7, 6, 66, 68, 21, 23, 24, 61, 43, 42, 40, 3, 46, 44, 50, 51, 52, 49, 48, 59, 45, 47, 39, 4, 34, 64, 62, 41, 38, 36, 37, 31, 33, 35, 30, 32, 63, 29, 55, 2, 54, 56, 57, 72, 74, 73, 60, 58, 53]]
+[INFO 12-23 23:18:49] ax.api.client: Trial 74 marked EARLY_STOPPED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[NumericalWarning('A not p.d., added jitter of 1.0e-08 to the diagonal'), OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/botorch/optim/optimize.py:869: RuntimeWarning: Optimization failed in gen_candidates_scipy with the following warning(s):
+[OptimizationWarning('Optimization failed within scipy.optimize.minimize with status 2 and message ABNORMAL: .')]
+Trying again with a new set of initial conditions.
+  return _optimize_acqf_batch(opt_inputs=opt_inputs)
+[INFO 12-23 23:18:52] ax.api.client: Generated new trial 75 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.423307, 'x5': 0.0, 'x6': 0.089794} using GenerationNode MBM.
+[INFO 12-23 23:18:52] ax.api.client: Generated new trial 76 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.395677, 'x5': 1.0, 'x6': 0.113631} using GenerationNode MBM.
+[INFO 12-23 23:18:52] ax.api.client: Generated new trial 77 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.4098, 'x5': 0.0, 'x6': 0.105756} using GenerationNode MBM.
+[INFO 12-23 23:18:53] ax.api.client: Trial 75 should be stopped early: Trial objective values at progressions in [13.00, 13.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [13.0]
+- Underperforms: [True]
+- Trial objective values: [2.8066028994902363]
+- Thresholds: [2.6455742431434968]
+- Number of trials: [7]
+- Trial indices: [[0, 7, 1, 4, 2, 3, 75]]
+[INFO 12-23 23:18:53] ax.api.client: Trial 75 marked EARLY_STOPPED.
+[INFO 12-23 23:18:54] ax.api.client: Trial 76 should be stopped early: Trial objective values at progressions in [12.00, 12.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [12.0]
+- Underperforms: [True]
+- Trial objective values: [2.953171668949745]
+- Thresholds: [2.9241931818652516]
+- Number of trials: [14]
+- Trial indices: [[0, 71, 4, 1, 66, 7, 63, 3, 38, 62, 60, 2, 75, 76]]
+[INFO 12-23 23:18:54] ax.api.client: Trial 76 marked EARLY_STOPPED.
+[INFO 12-23 23:18:55] ax.api.client: Trial 77 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1561530914441343]
+- Thresholds: [3.156145113368101]
+- Number of trials: [30]
+- Trial indices: [[0, 73, 33, 36, 39, 38, 4, 7, 43, 71, 46, 42, 45, 31, 27, 1, 28, 24, 3, 52, 55, 60, 63, 2, 62, 66, 69, 75, 76, 77]]
+[INFO 12-23 23:18:55] ax.api.client: Trial 77 marked EARLY_STOPPED.
+[INFO 12-23 23:18:57] ax.api.client: Generated new trial 78 with parameters {'x1': 0.559137, 'x2': 1.0, 'x3': 0.0, 'x4': 0.442137, 'x5': 0.0, 'x6': 0.076139} using GenerationNode MBM.
+[INFO 12-23 23:18:57] ax.api.client: Generated new trial 79 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.509554, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:18:57] ax.api.client: Generated new trial 80 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 1.0, 'x4': 0.465914, 'x5': 0.0, 'x6': 0.0} using GenerationNode MBM.
+[INFO 12-23 23:19:07] ax.api.client: Trial 78 marked COMPLETED.
+[INFO 12-23 23:19:08] ax.api.client: Trial 79 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3170839429713257]
+- Thresholds: [3.316568783338631]
+- Number of trials: [80]
+- Trial indices: [[77, 76, 12, 13, 10, 6, 74, 11, 75, 7, 68, 15, 72, 14, 71, 73, 70, 1, 17, 16, 5, 20, 28, 23, 67, 65, 66, 22, 69, 21, 19, 18, 64, 62, 26, 25, 4, 24, 31, 27, 61, 63, 59, 41, 53, 51, 39, 38, 37, 35, 2, 55, 40, 54, 36, 33, 56, 57, 34, 30, 58, 32, 60, 29, 52, 50, 3, 43, 46, 48, 42, 44, 49, 47, 79, 9, 8, 78, 0, 45]]
+[INFO 12-23 23:19:08] ax.api.client: Trial 79 marked EARLY_STOPPED.
+[INFO 12-23 23:19:09] ax.api.client: Trial 80 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1783086006246672]
+- Thresholds: [3.156145113368101]
+- Number of trials: [32]
+- Trial indices: [[0, 78, 24, 27, 28, 7, 1, 39, 36, 71, 31, 33, 73, 46, 55, 63, 3, 52, 4, 42, 45, 43, 66, 69, 38, 2, 75, 76, 77, 62, 60, 80]]
+[INFO 12-23 23:19:09] ax.api.client: Trial 80 marked EARLY_STOPPED.
+[INFO 12-23 23:19:11] ax.api.client: Generated new trial 81 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.544657, 'x5': 1.0, 'x6': 0.089822} using GenerationNode MBM.
+[INFO 12-23 23:19:11] ax.api.client: Generated new trial 82 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 0.0, 'x4': 0.540246, 'x5': 0.0, 'x6': 0.096997} using GenerationNode MBM.
+[INFO 12-23 23:19:11] ax.api.client: Generated new trial 83 with parameters {'x1': 0.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.577043, 'x5': 0.0, 'x6': 0.010959} using GenerationNode MBM.
+[INFO 12-23 23:19:12] ax.api.client: Trial 81 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.17853697309591]
+- Thresholds: [3.1561530914441343]
+- Number of trials: [33]
+- Trial indices: [[0, 80, 78, 76, 24, 4, 43, 42, 46, 75, 1, 73, 39, 38, 71, 69, 36, 3, 55, 63, 7, 52, 66, 2, 62, 27, 28, 60, 45, 33, 77, 31, 81]]
+[INFO 12-23 23:19:12] ax.api.client: Trial 81 marked EARLY_STOPPED.
+[INFO 12-23 23:19:13] ax.api.client: Trial 82 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.168170101811492]
+- Thresholds: [3.1576900791666236]
+- Number of trials: [34]
+- Trial indices: [[0, 78, 7, 76, 77, 1, 73, 28, 71, 24, 75, 39, 43, 46, 42, 45, 62, 66, 3, 33, 69, 36, 38, 31, 4, 27, 55, 60, 80, 81, 2, 63, 82, 52]]
+[INFO 12-23 23:19:13] ax.api.client: Trial 82 marked EARLY_STOPPED.
+[INFO 12-23 23:19:14] ax.api.client: Trial 83 should be stopped early: Trial objective values at progressions in [13.00, 13.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [13.0]
+- Underperforms: [True]
+- Trial objective values: [2.7744314840667297]
+- Thresholds: [2.6455742431434968]
+- Number of trials: [9]
+- Trial indices: [[0, 83, 78, 4, 1, 75, 3, 2, 7]]
+[INFO 12-23 23:19:14] ax.api.client: Trial 83 marked EARLY_STOPPED.
+[INFO 12-23 23:19:16] ax.api.client: Generated new trial 84 with parameters {'x1': 0.947249, 'x2': 1.0, 'x3': 0.0, 'x4': 0.38935, 'x5': 0.0, 'x6': 0.186596} using GenerationNode MBM.
+[INFO 12-23 23:19:16] ax.api.client: Generated new trial 85 with parameters {'x1': 0.0, 'x2': 0.0, 'x3': 1.0, 'x4': 0.385886, 'x5': 1.0, 'x6': 0.186146} using GenerationNode MBM.
+[INFO 12-23 23:19:16] ax.api.client: Generated new trial 86 with parameters {'x1': 1.0, 'x2': 1.0, 'x3': 0.0, 'x4': 0.265192, 'x5': 1.0, 'x6': 0.18581} using GenerationNode MBM.
+[INFO 12-23 23:19:17] ax.api.client: Trial 84 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [3.1735503494853]
+- Thresholds: [3.1576900791666236]
+- Number of trials: [36]
+- Trial indices: [[82, 80, 78, 77, 76, 75, 73, 7, 27, 24, 1, 71, 69, 28, 31, 43, 42, 60, 39, 4, 2, 62, 36, 38, 63, 33, 66, 45, 46, 55, 81, 52, 3, 83, 0, 84]]
+[INFO 12-23 23:19:17] ax.api.client: Trial 84 marked EARLY_STOPPED.
+[INFO 12-23 23:19:18] ax.api.client: Trial 85 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3173163117160938]
+- Thresholds: [3.3161171194713797]
+- Number of trials: [86]
+- Trial indices: [[84, 21, 19, 79, 80, 78, 25, 22, 3, 50, 11, 55, 53, 54, 51, 48, 49, 57, 10, 23, 77, 76, 26, 24, 44, 58, 56, 47, 45, 42, 43, 9, 16, 59, 60, 46, 27, 28, 1, 74, 75, 41, 62, 63, 61, 36, 4, 39, 64, 2, 17, 6, 7, 73, 71, 5, 37, 35, 65, 66, 40, 38, 33, 34, 13, 69, 67, 29, 72, 70, 8, 30, 31, 32, 18, 68, 12, 82, 15, 81, 20, 0, 52, 14, 83, 85]]
+[INFO 12-23 23:19:18] ax.api.client: Trial 85 marked EARLY_STOPPED.
+[INFO 12-23 23:19:19] ax.api.client: Trial 86 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [3.3201792966648775]
+- Thresholds: [3.3161937420969143]
+- Number of trials: [87]
+- Trial indices: [[0, 80, 81, 15, 23, 54, 22, 79, 20, 78, 26, 77, 51, 16, 3, 11, 52, 1, 74, 27, 29, 7, 72, 25, 58, 50, 76, 75, 46, 56, 24, 6, 33, 31, 12, 68, 35, 34, 43, 37, 66, 67, 38, 13, 44, 59, 61, 69, 47, 45, 49, 48, 32, 30, 70, 57, 5, 17, 60, 18, 73, 71, 28, 36, 41, 39, 40, 4, 85, 83, 8, 2, 21, 19, 53, 55, 82, 86, 84, 14, 42, 9, 65, 10, 64, 62, 63]]
+[INFO 12-23 23:19:19] ax.api.client: Trial 86 marked EARLY_STOPPED.`
+}
+</CellOutput>
+
+## Step 6: Analyze Results
+
+After running trials, you can analyze the results. Most commonly this means extracting
+the parameterization from the best performing trial you conducted.
+
+```python
+best_parameters, prediction, index, name = client.get_best_parameterization()
+print("Best Parameters:", best_parameters)
+print("Prediction (mean, variance):", prediction)
+```
+
+<CellOutput>
+{
+`Best Parameters: {'x1': 0.5591367095306187, 'x2': 1.0, 'x3': 0.0, 'x4': 0.44213653538299835, 'x5': 0.0, 'x6': 0.07613900953332038}
+Prediction (mean, variance): {'hartmann6': (np.float64(-1.5088056490462467), np.float64(0.0002707509924933133))}`
+}
+</CellOutput>
+
+## Step 7: Compute Analyses
+
+Ax can also produce a number of analyses to help interpret the results of the experiment
+via `client.compute_analyses`. Users can manually select which analyses to run, or can
+allow Ax to select which would be most relevant. In this case Ax selects the following:
+
+- **Arm Effects Plots** show the metric value for each
+  [arm](https://ax.dev/docs/next/glossary#arm) on the experiment. Ax produces one plot
+  using values from its internal surrogate model (this can be helpful for seeing the
+  true effect of an arm when evaluations are noisy) and another using the raw metric
+  values as observed.
+- **Summary** lists all trials generated along with their parameterizations,
+  observations, and miscellaneous metadata
+- **Sensitivity Analysis Plot** shows which parameters have the largest affect on the
+  objective using
+  [Sobol Indicies](https://en.wikipedia.org/wiki/Variance-based_sensitivity_analysis)
+- **Slice Plot** shows how the model predicts a single parameter effects the objective
+  along with a confidence interval
+- **Contour Plot** shows how the model predicts a pair of parameters effects the
+  objective as a 2D surface
+- **Cross Validation** helps to visualize how well the surrogate model is able to
+  predict out of sample points
+
+```python
+# display=True instructs Ax to sort then render the resulting analyses
+cards = client.compute_analyses(display=True)
+```
+
+**Modeled Arm Effects on hartmann6**
+
+Modeled effects on hartmann6. This plot visualizes predictions of the true metric
+changes for each arm based on Ax's model. This is the expected delta you would expect if
+you (re-)ran that arm. This plot helps in anticipating the outcomes and performance of
+arms based on the model's predictions. Note, flat predictions across arms indicate that
+the model predicts that there is no effect, meaning if you were to re-run the
+experiment, the delta you would see would be small and fall within the confidence
+interval indicated in the plot.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/7c06f6b6-3b90-4b82-85ed-6fea193c5a04.json')} />
+
+
+**Observed Arm Effects on hartmann6**
+
+Observed effects on hartmann6. This plot visualizes the effects from previously-run arms
+on a specific metric, providing insights into their performance. This plot allows one to
+compare and contrast the effectiveness of different arms, highlighting which
+configurations have yielded the most favorable outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/30d58553-4187-45cb-b714-039c6d27d11e.json')} />
+
+
+**Utility Progression**
+
+Shows the best hartmann6 value achieved so far across completed trials (objective is to
+minimize). The x-axis shows trial index. Only completed or early-stopped trials with
+complete metric data are included, so there may be gaps if some trials failed, were
+abandoned, or have incomplete data. The y-axis shows cumulative best utility. Only
+improvements are plotted, so flat segments indicate trials that didn't surpass the
+previous best. Infeasible trials (violating outcome constraints) don't contribute to the
+improvements.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/c9bcd018-f932-44b0-b9e6-eb205d1e9a2d.json')} />
+
+
+**hartmann6 by progression**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/c010c1b3-39e5-47f9-ac51-17728c731acc.json')} />
+
+
+**hartmann6 by wallclock time**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/c8624cad-1cc6-4759-b60c-157edb5c02b7.json')} />
+
+
+**Best Trial for Experiment**
+
+Displays the trial with the best objective value based on raw observations. This
+reflects actual measured performance during execution. This trial achieved the optimal
+objective value and represents the recommended configuration for your optimization goal.
+Only considering COMPLETED trials.
+
+
+
+
+|    |   trial_index |   arm_name | trial_status   | generation_node   |   hartmann6 |       x1 |   x2 |   x3 |       x4 |   x5 |       x6 |
+|---:|--------------:|-----------:|:---------------|:------------------|------------:|---------:|-----:|-----:|---------:|-----:|---------:|
+|  0 |            78 |       78_0 | COMPLETED      | MBM               |    -1.51359 | 0.559137 |    1 |    0 | 0.442137 |    0 | 0.076139 |
+
+
+**Summary for Experiment**
+
+High-level summary of the `Trial`-s in this `Experiment`
+
+
+
+
+|     | trial_index   | arm_name   | trial_status   | generation_node     | hartmann6   | x1       | x2       | x3       | x4       | x5       | x6       |
+|:----|:--------------|:-----------|:---------------|:--------------------|:------------|:---------|:---------|:---------|:---------|:---------|:---------|
+| 0   | 0             | 0_0        | COMPLETED      | CenterOfSearchSpace | -0.505315   | 0.500000 | 0.500000 | 0.500000 | 0.500000 | 0.500000 | 0.500000 |
+| 1   | 1             | 1_0        | COMPLETED      | Sobol               | -0.581211   | 0.554087 | 0.914164 | 0.480873 | 0.936390 | 0.108010 | 0.038169 |
+| 2   | 2             | 2_0        | COMPLETED      | Sobol               | -0.250671   | 0.260169 | 0.348618 | 0.770478 | 0.409976 | 0.757927 | 0.667208 |
+| 3   | 3             | 3_0        | COMPLETED      | Sobol               | -0.203740   | 0.131769 | 0.619817 | 0.227870 | 0.540104 | 0.543931 | 0.863862 |
+| 4   | 4             | 4_0        | COMPLETED      | Sobol               | -0.297842   | 0.933493 | 0.178070 | 0.517362 | 0.050892 | 0.322725 | 0.492879 |
+| ... | ...           | ...        | ...            | ...                 | ...         | ...      | ...      | ...      | ...      | ...      | ...      |
+| 82  | 82            | 82_0       | EARLY_STOPPED  | MBM                 | 3.168170    | 0.000000 | 0.000000 | 0.000000 | 0.540246 | 0.000000 | 0.096997 |
+| 83  | 83            | 83_0       | EARLY_STOPPED  | MBM                 | 2.774431    | 0.000000 | 1.000000 | 0.000000 | 0.577043 | 0.000000 | 0.010959 |
+| 84  | 84            | 84_0       | EARLY_STOPPED  | MBM                 | 3.173550    | 0.947249 | 1.000000 | 0.000000 | 0.389350 | 0.000000 | 0.186596 |
+| 85  | 85            | 85_0       | EARLY_STOPPED  | MBM                 | 3.317316    | 0.000000 | 0.000000 | 1.000000 | 0.385886 | 1.000000 | 0.186146 |
+| 86  | 86            | 86_0       | EARLY_STOPPED  | MBM                 | 3.320179    | 1.000000 | 1.000000 | 0.000000 | 0.265192 | 1.000000 | 0.185810 |
+
+
+**Sensitivity Analysis for hartmann6**
+
+Understand how each parameter affects hartmann6 according to a second-order sensitivity
+analysis.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/92754491-30c8-4ae1-9d47-0e928ff4efd2.json')} />
+
+
+**hartmann6 vs. x6**
+
+The slice plot provides a one-dimensional view of predicted outcomes for hartmann6 as a
+function of a single parameter, while keeping all other parameters fixed at their best
+trial value (Arm 78_0). This visualization helps in understanding the sensitivity and
+impact of changes in the selected parameter on the predicted metric outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/3b11d4e5-983c-435b-9853-8b30f2e5744f.json')} />
+
+
+**hartmann6 vs. x4**
+
+The slice plot provides a one-dimensional view of predicted outcomes for hartmann6 as a
+function of a single parameter, while keeping all other parameters fixed at their best
+trial value (Arm 78_0). This visualization helps in understanding the sensitivity and
+impact of changes in the selected parameter on the predicted metric outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/40382b69-7790-492d-9686-ac92ae6e3592.json')} />
+
+
+**hartmann6 (Mean) vs. x4, x5**
+
+The contour plot visualizes the predicted outcomes for hartmann6 across a
+two-dimensional parameter space, with other parameters held fixed at their best trial
+value (Arm 78_0). This plot helps in identifying regions of optimal performance and
+understanding how changes in the selected parameters influence the predicted outcomes.
+Contour lines represent levels of constant predicted values, providing insights into the
+gradient and potential optima within the parameter space.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/336538cb-1687-4cac-bf50-c8cf4887b258.json')} />
+
+
+**Cross Validation for hartmann6 (R^2 = 0.98)**
+
+The cross-validation plot displays the model fit for each metric in the experiment. It
+employs a leave-one-out approach, where the model is trained on all data except one
+sample, which is used for validation. The plot shows the predicted outcome for the
+validation set on the y-axis against its actual value on the x-axis. Points that align
+closely with the dotted diagonal line indicate a strong model fit, signifying accurate
+predictions. Additionally, the plot includes 95% confidence intervals that provide
+insight into the noise in observations and the uncertainty in model predictions. A
+horizontal, flat line of predictions indicates that the model has not picked up on
+sufficient signal in the data, and instead is just predicting the mean.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/b46ad21c-6cbd-4936-af62-974e628044c0.json')} />
+
+
+**Summary of model fits**
+
+R<sup>2</sup> (coefficient of determination) measures how well the model predicts each
+metric. Higher values indicate better model fit. Metrics with R<sup>2</sup> >= 0.1 are
+highlighted in green.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/4676c4ae-8515-4f89-923c-8b7adca00d99.json')} />
+
+
+**Generation Strategy Graph**
+
+GenerationStrategy: Center+Sobol+MBM:fast
+
+Visualize the structure of a GenerationStrategy as a directed graph. Each node
+represents a GenerationNode in the strategy, and edges represent transitions between
+nodes based on TransitionCriterion. Edge labels show the criterion class names that
+trigger the transition.
+
+
+
+
+|    | node_name           | generators   | transitions                        | is_current   |
+|---:|:--------------------|:-------------|:-----------------------------------|:-------------|
+|  0 | CenterOfSearchSpace | nan          | -> Sobol: AutoTransitionAfterGen   | False        |
+|  1 | Sobol               | Sobol        | -> MBM: MinTrials(5), MinTrials(2) | False        |
+|  2 | MBM                 | BoTorch      | nan                                | True         |
+
+
+**Capacity savings due to early stopping**
+
+Throughout this experiment, 80 trials were early stopped, out of a total of 87 trials.
+The capacity savings (computed using step) are estimated to be 82%.
+
+
+
+
+|    | Property             | Value     |
+|---:|:---------------------|:----------|
+|  0 | Early Stopped Trials | 80        |
+|  1 | Completed Trials     | 7         |
+|  2 | Failed Trials        | 0         |
+|  3 | Running Trials       | 0         |
+|  4 | Total Trials         | 87        |
+|  5 | Target Metric        | hartmann6 |
+|  6 | Estimated Savings    | 82%       |
+
+
+**Baseline Improvement Healthcheck**
+
+All 1 objective(s) improved over baseline.
+
+**Metric `hartmann6` improved -199.53%** from `-0.51` in arm `'0_0'` to `-1.51` in arm
+`'78_0'`.
+
+**Note:** Using the first trial's first arm ('0_0') as the baseline since no explicit
+baseline was provided.
+
+
+
+
+|    | Metric    | Status   | Details                                           |
+|---:|:----------|:---------|:--------------------------------------------------|
+|  0 | hartmann6 | Improved | **Metric `hartmann6` improved -199.53%** from ... |
+
+## Conclusion
+
+This tutorial demonstates Ax's early stopping capabilities, which utilize
+timeseries-like data to monitor the results of expensive evaluations and terminate those
+that are unlikely to produce promising results, freeing up resources to explore more
+configurations. This can be used in a number of applications, and is especially useful
+in machine learning contexts.
+

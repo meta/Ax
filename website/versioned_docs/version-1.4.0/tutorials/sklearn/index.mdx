@@ -1,0 +1,1233 @@
+---
+"title": "Ax for AutoML with scikit-learn"
+"sidebar_label": "Ax for AutoML with scikit-learn"
+---
+
+import LinkButtons from "@site/src/components/LinkButtons.jsx";
+import CellOutput from "@site/src/components/CellOutput.jsx";
+import {PlotlyFigure} from "@site/src/components/Plotting.jsx";
+
+<LinkButtons
+  githubUrl="https://github.com/facebook/ax/blob/main/tutorials/sklearn/sklearn.ipynb"
+  colabUrl="https://colab.research.google.com/github/facebook/ax/blob/main/tutorials/sklearn/sklearn.ipynb"
+/>
+
+# Ax for AutoML with scikit-learn
+
+Automated machine learning (AutoML) encompasses a large class of problems related to
+automating time-consuming and labor-intensive aspects of developing ML models. Adaptive
+experimentation is a natural fit for solving many AutoML tasks, which are often
+iterative in nature and can involve many expensive trial evaluations.
+
+In this tutorial we will use Ax for hyperparameter optimization (HPO), a common AutoML
+task in which a model's hyperparameters are adjusted to improve model performance.
+Hyperparameters refer to the parameters which are set prior to model training or
+fitting, rather than parameters being learned from data. Traditionally, ML engineers use
+a combination of domain knowledge, intuition, and manual experimentation comparing many
+models with different hyperparameter configurations to determine good hyperparameters.
+As the number of hyperparameters grows and as models become more expensive to train and
+evaluate sample efficient aproaches to experimentation like Bayesian optimization become
+increasingly valuable.
+
+In this tutorial we will train an `SGDClassifier` from the popular
+[scikit-learn](https://scikit-learn.org/) library to recognize handwritten digits and
+tune the model's hyperparameters to improve its performance. You can read more about the
+`SGDClassifier` model in their example
+[here](https://scikit-learn.org/stable/auto_examples/classification/plot_digits_classification.html),
+which this tutorial is largely based on. This tutorial will incorporate many advanced
+features in Ax to demonstrate how they can be applied on complex engineering challenges
+in a real-world setting.
+
+## Learning Objectives
+
+- Understand how Ax can be used for HPO tasks
+- Use complex optimization configurations like multiple objectives and outcome
+  constraints to achieve nuanced real-world goals
+- Use early stopping to save experimentation resources
+- Analyze the results of the optimization
+
+## Prerequisites
+
+- Familiarity with [scikit-learn](https://scikit-learn.org/) and basic machine learning
+  concepts
+- Understanding of [adaptive experimentation](../../intro-to-ae) and
+  [Bayesian optimization](../../intro-to-bo)
+- [Ask-tell Optimization of Python Functions with early stopping](../early_stopping)
+
+## Step 1: Import Necessary Modules
+
+First, ensure you have all the necessary imports:
+
+```python
+import time
+
+import matplotlib.pyplot as plt
+
+import numpy as np
+
+import sklearn.datasets
+import sklearn.linear_model
+import sklearn.model_selection
+
+from ax.api.client import Client
+from ax.api.configs import ChoiceParameterConfig, RangeParameterConfig
+
+from pyre_extensions import assert_is_instance
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:19:38] ax.storage.sqa_store.with_db_settings_base: Ax SQL storage initialized with SQLAlchemy 1.4.17`
+}
+</CellOutput>
+
+## Step 1.1: Understanding the baseline performance of `SGDClassifier`
+
+Before we begin HPO, let's understand the task and the performance of `SGDClassifier`
+with its default hyperparameters. The following code is largely adapted from the example
+on scikit-learn's webiste
+[here](https://scikit-learn.org/stable/auto_examples/classification/plot_digits_classification.html).
+
+```python
+# Load the digits dataset and display the first 4 images to demonstrate
+digits = sklearn.datasets.load_digits()
+classes = list(set(digits.target))
+
+_, axes = plt.subplots(nrows=1, ncols=4, figsize=(10, 3))
+for ax, image, label in zip(axes, digits.images, digits.target):
+    ax.set_axis_off()
+    ax.imshow(image, cmap=plt.cm.gray_r, interpolation="nearest")
+    ax.set_title("Training: %i" % label)
+```
+
+![](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAxsAAADRCAYAAACkRa+GAAAAOnRFWHRTb2Z0d2FyZQBNYXRwbG90bGliIHZlcnNpb24zLjExLjIsIGh0dHBzOi8vbWF0cGxvdGxpYi5vcmcvgI3uAAAAAAlwSFlzAAAPYQAAD2EBqD+naQAAHU9JREFUeJzt3XtYVHXix/EPKJqaIYgXUgkQb3lpzCsVW/aoqa2KuWm566VM7eJaWQauTy2VbWi7m+Wm21bqbpm59TxqWVqasZm1liQTpqJxEZUCk6uCDsL5/eEyvyZQRznfRvD9+ss5nu/nfGecI/PhXMbPsixLAAAAAGAzf19PAAAAAED9RNkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDbOw7vvviuHw6GDBw/6ZDxQF+zevVsOh0OffPKJT8YDdYHL5ZLD4dCrr77qk/FAXTFq1CjFx8f7bDxqr6GvJ2CHxMREvfXWW+dcLyQkRJs3b77g7eTn58vpdOrkyZM+GW/a6tWrtXLlSuXm5io8PFz33nuvBg0a5OtpwSbvvPOO5s+f79W6SUlJatGixQVtp7S0VE6nU0VFRT4Zb5LL5dKmTZu0evVqpaamKiYmRi+++KKvpwUbpaSkaMqUKV6t++qrr6pv374XtJ3Kyko5nU798MMPPhlvUnp6uv75z3/q66+/VlFRkSIjIzV58mTdfPPNvp4abFJSUqKYmBiv1p07d67Gjx9/wdvavXu3mjZt6rPxprhcLr399tvasGGDMjIyFBwcrH79+um+++5T69atfT09W/lZlmX5ehK1dfjwYR05csT9OC0tTXfccYdmzJihe++91708ICBA3bt3v+Dt5OfnKzs7W1dffbUaNWr0i4836bHHHtPixYu1cOFC9evXT++//77+9Kc/admyZZo8ebKvpwcbHD161OOoWkVFhfr27avBgwfrueee81i3Z8+eatCgwQVtp6ysTGlpaYqIiFBgYOAvPt6kqKgode3aVePGjdO0adM0ZMgQrV+/3tfTgo2OHz+u/fv3eywbM2aMJGnNmjUey6OionT55Zdf0HYsy5LT6VRoaKjatGnzi483ZdOmTbrlllv0q1/9SrNmzVKrVq30wQcf6LnnntP9999POa8nKioqlJqa6rFszpw52rx5s3bs2OHx86N9+/YKCQm54G3t2bNHTZs21VVXXeWT8aaMGDFCYWFhGjRokMLCwpSenq5nnnlGubm52rZtm7p16+brKdrHqod27txpSbL++Mc/+noqdYLT6bT8/PysZ5991mP55MmTrSuuuMIqKCjwzcRgVHl5uSXJGjt2rK+nUmcUFxe7/9y4cWPr1ltv9eFs8Evp0qWL1aVLF19Po05Yt26dlZiYaFVWVnosf+SRRyxJ1tdff+2jmcG0sWPHWpKs8vJyX0+lTigtLa22LC0tzZJkTZs2zQczMueSuWZj5cqVcjgcOnr0qN58800NHz5cvXv3liR9/vnncjgccjgc6t27t6677jrdc889+uqrrzwyarrm4qe5q1ev1i233KLrr79e8+bN0/Hjx20dL0kHDx7U/fffr+joaI0cOVIfffSRtm/fLofDoe3bt3us27dvX911111evTaWZWnixIkeyydPnqzi4mKtW7funBmoH376XtqyZYtuu+029enTR+np6crLy3PvJw6HQwMGDNCdd96p999/3yOjpmsufpr76aefasyYMRo4cKDuu+8+ff/997aOl6SioiLNmzdP119/vYYMGaIVK1bo6NGjcjgcWrlypce648eP9/p0gObNm3u1Huq3n76Xdu3apUmTJql///768MMPJUkxMTHu/aRfv36KjY3V8uXLVVlZ6c6o6ZqLn+bu2bNHEydO1MCBAzVhwgR9++23HnOo7XhJKi8v1/PPP6+bb75ZN954o5599lmdOnVKgwYN0lNPPeWx7rx58+RwOJSXl3fW12bEiBGKi4uTn5+fx/LrrrtOkuR0Os86HvVL1XspJydHM2fOVHR0tF566SVJ0l133eXeT/r06aPhw4frueeeU1lZmUdGTddcVOXm5ua6c0ePHq0tW7ZUm0Ntx0unPycNHz5c119/vR599FEVFRXpnnvu0aRJkzzWW758uRwOhz7//PNzvjZNmjSptqxDhw7y8/Or9hrUdfXimg1vHDlyRE6nU4mJiTp58qTmzJnjPiTes2dPrVixQtLpQ9N5eXl6/fXXFR0drW3btmnAgAGSar7moir3hRdeUElJiebOnav09HQ9/PDDyszM1Jtvvulet7bjDx48qH79+ql169ZKSEhQ8+bNtWzZMrVt21ZOp1MlJSUezzklJUWXXXbZOV+b5ORkBQcHq127dh7Le/XqJUnasWMHp1JdIkpKSuR0OrV69WodOnRIM2bM0K5du3TixAmFhYW59xPp9Pv5ww8/1KhRo/Taa6+5z3Ov6ZqLqtw1a9YoOztb9913n44dO6aHH35YX3zxhXbu3On+cFLb8WVlZbrxxhuVm5urxMREhYeHa926ddq1a5ecTqfHKZfS6dMus7KyzLygqJfKy8vldDq1detWrVixQg888IBKS0vlcrkkSUuWLFFFRYUk6dixY/riiy80a9Ysffvtt/rzn/8sqeZrLqpy//vf/+rNN9/U9OnT1aRJEz3++OOKiYlRRkaG+1qq2o6XpDvuuEMbN27UM888oz59+uiLL77Q/fffr9TUVHXs2NHjOR84cEBOp9P9HM+kYcOaP1Z8+eWXkqTQ0FAvXmHUF6mpqQoJCdGECRM0ffp0jRgxQocOHZJ0usAeO3ZMknTixAmlpqbqqaee0pYtW7RhwwZ3Rk3XXKSmpqp169aaMmWKJk2apN/85jdavHixbrnlFiUnJ7s/v9gx/oknntD8+fMVHx+vYcOGad++fZowYYKKi4tVXl7ukZubmyun06ni4uLzfq3Ky8v19NNPq2HDhpo6dep5j7+o+frQigk1nUb1/PPPW5Kse+65x72soqLirDnR0dHWyJEj3Y+XL19uSbL2799fLXfmzJkeY+fPn2/5+/tbBw8etG38pEmTrKZNm1p5eXke68bExFiSrE2bNnksT0lJ8djWmXTv3t3q3LlzjX/n5+dn3X777efMQN1T02lUmzZtsiRZ0dHRHqdBnG1fmTZtmhUREeF+/NVXX1mSrDVr1lTLHTRokMfYtWvXWpKsDz/80LbxCxcutCRZ27dv91j33nvvtSRZzz//vMfyvXv3Wt98880Zn9+ZcBrVpePnp1F9//33liSrTZs21vHjx93Lz7afvPDCC5a/v79VUlJiWZZllZWVWZKsp59+ulpuhw4drLKyMvfy/fv3W35+ftZf/vIX97Lajv/ggw8sSdayZcs85vniiy9a/v7+1tSpUz2WHzhwwNq5c6flcrnO/EKdQVpamtW0aVMrKirqgsajbqjpNKqWLVtaAQEBHp9FzraffPzxx9X+/+7YsaM1fvx4j/VatmxpXXbZZVZmZqZ7WWlpqRUUFGTdddddHuvWZnxmZqbl7+9vzZ49u9o8/f39rQEDBngsz83NtXbu3Olxyu3ZnDx50rrmmmusHj16WIGBgVZYWJi1bds2r8bWJZfMkY0qv/3tb91/9vf//7PItmzZojfeeENpaWkqLS2VZVnKzs72+qKmCRMmeDyOjo5WZWWl9u3bp/bt29syfv369Ro+fLhatWrlse6dd96prVu3Vsu85pprvJp7RUXFGS8GbtCgQbXmjvpvwoQJHqdBVO0r33zzjV555RV98803KikpUWVlpfLy8vTDDz/oxIkT5zySduedd3o8jo6OliTt3btXQ4cOPee8vBm/fv16denSRf3796/2nP7+979Xy+zSpcs5twvUJDY21uM3plX7ycGDB7VkyRJ99dVXKigoUEVFhYqLi93/p1977bVnzR0zZozHvhQVFaWQkBDt3bvXq3l5M379+vXy9/ev9rPnd7/7nWbNmlUtMywsTGFhYV5t/6fy8/MVGxuriooKvf766woICDjvDNRt/fv3V1RUlPtx1X5SVFSkpUuX6tNPP1VeXp5OnTrlPnK2d+/eav+H/9x1112n8PBw9+MmTZrI4XB4vZ94M37Dhg2qrKysdpr5zTffrLZt21bLbN269XndSSogIEArVqyQy+XSvn37tGDBAo0fP14bNmxQjx49vM652F1yZaOmuxH84x//0IwZM/TAAw/o8ccfV6tWrdSgQQPFxcXVeJ5rTTp06ODxODg4WJKqnbJxoeNPnjyp/Pz8GovLz8eer8DAQB0+fLja8hMnTujUqVMXfAtU1F017SdJSUkaOnSobr31Vs2ePVtXXnmlAgIC9Morr2jJkiVelQ3T+4kk5eTk1Dj/2u4nwM/V9D7LzMxU37591blzZz344IOKiIhQ48aNtWXLFj3yyCMqLS09Z25N79Xg4OAL3k9qGp+Tk6NWrVqpcePGHusFBQWpWbNmXm3nXIqLizVs2DB99913eueddzRw4EBbclG31LSflJaWauDAgXK5XPrDH/6grl27qlmzZsrOztbo0aNrtZ94e12QN+NzcnIkychnL0ny8/OTw+GQdLqUDR8+XJ06ddLMmTOVlJRU6/yLxSVXNmq6IGfhwoUaOnSo/va3v3ksrzqX0BtnOk/V8vLOwuca36hRIwUEBNT43QOFhYXeTfIMunbtqh07dqisrMzj9fnuu+/cf49LS037yaJFi9S2bVu98847HkfCTp065XWu6f1Ekpo1a2ZkPwF+rqb95LXXXlNBQYHWr1+vli1bupfXdPT5THy5n7hcLq8+6J3L8ePHNWLECO3cuVOrV6/WqFGjap2Juqmm/eTdd9/V3r179emnn3rcoKOgoMDr3F9qP5FOH4X5+ZkuhYWFtv8ytmXLlurdu3e1GxTVdZfM3ajOpqioqFprzcnJUXJyso9mVJ2fn5/69++vbdu2edzRRJI+++yzWmUPHz5cFRUV+vjjjz2WV91Z5dZbb61VPuqHoqIihYaGehSN8vJy9/vkYjFw4EDt3r1b+fn5Hstru58A3igqKlLTpk09ioYkvffeez6aUc0GDhyoEydOaMeOHR7LP//8c68/rJ1JWVmZRo4cqe3bt+utt97SbbfdVqs81D9VRffnn70uxv1Eqv7Lgu+//14ZGRm2b8+yLGVlZVW7YU9dR9mQdMMNN2j9+vXuO9IUFhZq2rRpuvrqq307sZ957LHHtH//fiUkJLh/GGzcuPGMp3p5e+vbsWPHqlevXoqPj3ff1jAtLU0LFizQuHHj6tV5g7hwN9xwg3bu3Om+pZ/L5dLMmTNrPG/Vlx588EFVVFTogQcecN/5LTU1VR999FGN65/PrW+Bc7nhhht0/PhxLV++XNLpDw9//etfL+juNCZNnDhRV155pX7/+9/rxx9/lHT6A9TSpUt1xRVXVFvf21vfulwujR07Vlu3btWqVas0duxYI/NH3RYdHS1/f38tWbLE/Xlm7dq1+vrrr308M0833nijBgwYoISEBO3bt0/S6VPA5syZo4iIiGrre3vr28zMTD3zzDMeR3KKi4s1a9YsZWRkaM6cOfY+ER+jbEhavHixoqKi1KVLF3Xq1Ek9evTQ3XfffdGVjVGjRunll1/Wiy++qODgYHXo0EFvvPGGHn30UUnVDwmmpKRU+ybcmjRs2FAffPCB2rVrp4iICHXr1k29e/fWsGHDtGzZMiPPBXXP3LlzNWrUKMXExCgqKkrt27dXVFSUYmNjfT01D926ddO6dev02WefKSgoSBEREZo1a5aefPJJSdX3k7S0tGrfhHsms2bNct8X3uVyaevWre7HP//+Dlyaxo8fr9mzZ2vatGkKDw9X69atlZ6eXu0+/74WGBiojRs3qrS0VKGhoerYsaOGDh2qJ554Qv7+/tX2E29vfbtq1Spt2LBBTZo00fz58z2+m8fhcLhLGC5tvXr10uLFi7V06VKFhoYqNDRUy5Yt06JFi3w9NQ9+fn5at26dOnXqpG7duikyMlLdu3fXxIkT1bp162r7ibe3vm3btq0sy1KvXr3Url07RUVFqVWrVvr444+1cuVK3X333Saf1i/Oz6rt8dKLUFlZmdLS0tS2bVv3b12PHDmiw4cPq0ePHmc8Ty83N1clJSW66qqrFBAQoOzsbB07dsxdOvLz85Wdna2rr75ajRo1Omtu1RzCw8Pd5/TVdnwVl8uljIwMhYSEKCQkRMuWLdPUqVOVmprqcRTC6XSqWbNmHneBOJcff/xRR44cUbt27Wr87Rbql5SUFLVo0cJ9R45jx47pu+++U1RUlC6//PIaxxQWFio3N1dhYWFq0qSJ8vLylJOTo549e6pBgwbu925ERIQCAwPPmZuSkuKxr9Z2fJXKykqlp6erSZMmat++vb788ksNGDBAq1at0h133OFeLy0tTS6XSz179jzn65WZmVnjee6S1K5du2p3ikP9UHV3mqrr106dOqVdu3ad9d/8+PHjOnTokEJDQ3XFFVeouLhYGRkZ6tSpk5o1aybLsuR0OhUaGqo2bdqcM3fv3r1q3Lix+7eptR3/UwcOHFBFRYUiIiJUVlamZs2aad68eZo/f757nezsbOXn56t79+5nvaNU1c+5M7nyyivP6249qDuysrJUWFjovuBZknbt2qXAwMAzXkztcrmUlZWl4OBghYSEyOVyaffu3erQoYP7VMQ9e/aoadOmHheanyk3KytLZWVl6tatm3tZbcdX+eGHH1RcXKyIiAgFBAQoMjJSvXr10tq1a93rVP087Nixo9dfApubm6ujR4+qTZs21U6/rC/qZdm41EycOFHvvfeefvzxxzMWKeBSt2DBAsXHxys9PV2RkZG+ng5wUXr//ff161//Wu+++65Gjhzp6+kAF6WMjAx17txZTz/9tObOnevr6Vz0OI2qjklMTPS4q86//vUvrVq1SjNnzqRoAP/z0ksvub+lVpI++eQTLVy4UKNHj6ZoAP+zcuVKj1MI9+zZo9mzZ6tr164aNmyYD2cGXDw++ugjffLJJ+7Hubm5mjp1qpo3b+7VdbG4BG99W9c1atRInTt3VvPmzXX06FGdOnVKs2fPdp+PDuD0+bAxMTGqqKjQiRMnVFBQoHHjxmnp0qW+nhpw0ejYsaMmTZqknJwcNW7cWIcPH9agQYP02muv8eV7wP906tRJ06dP12233abg4GBlZWWpZ8+e2rhx40V3g5SLFadR1UGWZenQoUMqLS1VRESE+/oPAJ7y8vJ09OhRhYWF2fZFZUB9U1hYqJycHIWGhiooKMjX0wEuSqWlpTpw4ICCg4Pd10nBO5QNAAAAAEZwzQYAAAAAIygbAAAAAIygbAAAAAAwot7djertt9+2PTMuLs72zCFDhtiemZiYaHsmFwvCWzfddJPtmT+9zbNdEhISbM+UdNF9kzouXklJSbZnmnj//fTL2exi4rnD9xYsWGB7Znx8vO2ZNX2pZW0lJyfbnlnfPntxZAMAAACAEZQNAAAAAEZQNgAAAAAYQdkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEZQNgAAAAAYQdkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgRENfT8BucXFxtmdmZmbanllQUGB7ZnBwsO2Z//73v23PvP32223PhO+1aNHC9sz//Oc/tmcmJSXZnilJsbGxRnLhOykpKUZyBw0aZHtmYGCg7ZlZWVm2Z8L34uPjbc808Vnh5Zdftj1zxowZtmcmJyfbnjl48GDbM32JIxsAAAAAjKBsAAAAADCCsgEAAADACMoGAAAAACMoGwAAAACMoGwAAAAAMIKyAQAAAMAIygYAAAAAIygbAAAAAIygbAAAAAAwgrIBAAAAwAjKBgAAAAAjKBsAAAAAjKBsAAAAADCCsgEAAADACMoGAAAAACMoGwAAAACMoGwAAAAAMIKyAQAAAMAIygYAAAAAIxr6cuPJycm2Z2ZmZtqemZ6ebntmZGSk7ZlDhgyxPdPEv9Htt99ueybOT0pKiu2ZSUlJtmea4HA4fD0F1BFr1641knvNNdfYnhkbG2t75pNPPml7Jnxv+vTptmfGxcXZntmnTx/bMyMiImzPHDx4sO2Z9Q1HNgAAAAAYQdkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEZQNgAAAAAYQdkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGNPTlxgsKCmzPvPbaa23PjIyMtD3ThD59+vh6CjBg0aJFtmcmJCTYnllUVGR7pgk33XSTr6eAOuKhhx4ykhseHm57pom5jh492vZM+J6JzzQZGRm2Z2ZmZtqeOXjwYNszTXyWDQoKsj3TlziyAQAAAMAIygYAAAAAIygbAAAAAIygbAAAAAAwgrIBAAAAwAjKBgAAAAAjKBsAAAAAjKBsAAAAADCCsgEAAADACMoGAAAAACMoGwAAAACMoGwAAAAAMIKyAQAAAMAIygYAAAAAIygbAAAAAIygbAAAAAAwgrIBAAAAwAjKBgAAAAAjKBsAAAAAjKBsAAAAADCioS83XlBQYHvmkCFDbM+sK0y8nkFBQbZn4vw89NBDtmdOmTLF9sy68l4pLCz09RRggIl/10WLFtmeKUlr1641kmu3FStW+HoKqCMiIyNtz8zPz7c9c/DgwXUic/PmzbZn+vJnNEc2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEZQNgAAAAAYQdkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEY09OXGg4KCbM9MTk62PdOEgoIC2zN37Nhhe+a4ceNszwR8KSUlxUiuw+EwkgvvJCQk2J75wgsv2J5pypo1a2zPbNGihe2ZgLdMfEbcvHmz7ZkzZsywPXPBggW2ZyYmJtqe6S2ObAAAAAAwgrIBAAAAwAjKBgAAAAAjKBsAAAAAjKBsAAAAADCCsgEAAADACMoGAAAAACMoGwAAAACMoGwAAAAAMIKyAQAAAMAIygYAAAAAIygbAAAAAIygbAAAAAAwgrIBAAAAwAjKBgAAAAAjKBsAAAAAjKBsAAAAADCCsgEAAADACMoGAAAAACMoGwAAAACMaOjLjUdGRtqeuWPHDtsz33777TqRaUJcXJyvpwAA5zRlyhTbM5OSkmzPlCSn02l75pgxY2zPHD16tO2ZJv6dYmNjbc/E+YmPj7c9c/DgwbZnFhQU2J65adMm2zPHjRtne6YvcWQDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEZQNgAAAAAYQdkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEZQNgAAAAAYQdkAAAAAYERDX248MjLS9swFCxbYnhkXF2d7Zt++fW3PTE5Otj0T9VOLFi1szxw9erTtmevWrbM9MykpyfZMSZoyZYqRXHjH4XDYnpmSkmJ7pqnchIQE2zNN7H/h4eG2Z8bGxtqeifMTFBRke+b06dNtzzRh3Lhxtme+/PLLtmf6Ekc2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEZQNgAAAAAYQdkAAAAAYARlAwAAAIARlA0AAAAARlA2AAAAABhB2QAAAABgBGUDAAAAgBGUDQAAAABGUDYAAAAAGEHZAAAAAGAEZQMAAACAEZQNAAAAAEb4WZZl+XoSAAAAAOofjmwAAAAAMIKyAQAAAMAIygYAAAAAIygbAAAAAIygbAAAAAAwgrIBAAAAwAjKBgAAAAAjKBsAAAAAjKBsAAAAADDi/wCXgdyvLVea7gAAAABJRU5ErkJggg==)
+
+```python
+# Split the data into a training set and a validation set
+X_train, X_test, y_train, y_test = sklearn.model_selection.train_test_split(
+    digits.data, digits.target, test_size=0.20, random_state=0
+)
+
+# Instantiate a SGDClassifier with default hyperparameters
+clf = sklearn.linear_model.SGDClassifier()
+
+# Train the classifier on the training set using 10 batches.
+# Also time the training.
+n_batches = 10
+batch_size = X_train.shape[0] // n_batches
+start_time = time.monotonic()
+for epoch in range(20):
+    for i in range(n_batches):
+        start = i * batch_size
+        end = start + batch_size
+
+        X_batch = X_train[start:end]
+        y_batch = y_train[start:end]
+
+        clf.partial_fit(X_batch, y_batch, classes=classes)
+
+training_time = time.monotonic() - start_time
+
+# Evaluate the classifier on the validation set
+score = clf.score(X_test, y_test)
+score, training_time
+```
+
+<CellOutput>
+{
+`(0.9388888888888889, 0.7821758860000045)`
+}
+</CellOutput>
+
+The model performs well, but let's see if we can improve performance by tuning the
+hyperparameters.
+
+## Step 2: Initialize the Client
+
+As always, the first step in running our adaptive experiment with Ax is to create an
+instance of the `Client` to manage the state of your experiment.
+
+```python
+client = Client()
+```
+
+## Step 3: Configure the Experiment
+
+The `Client` expects a series of `Config`s which define how the experiment will be run.
+We'll set this up the same way as we did in our previous tutorial.
+
+Our current task is to tune the hyperparameters of an scikit-learn's
+[SGDClassifier](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.SGDClassifier.html).
+These parameters control aspects of the model's training process and configuring them
+can have dramatic effects on the model's ability to correctly classify inputs. A full
+list of this model's hyperparameters and appropriate values are available in the
+library's documentation. In this tutorial we will tune the following hyperparameters:
+
+- **loss:** The loss function to be used
+- **penalty:** The penalty (aka regularization term) to be used
+- **learning_rate:** The learning rate schedule
+- **alpha:** Constant that multiplies the regularization term. The higher the value, the
+  stronger the regularization
+- **eta0**: The learning rate for training. In this example we will use a constant
+  learning rate schedule
+- **batch_size**: A training parameter which controls how many examples are shown during
+  a single call to `partial_fit`
+
+You will notice some hyperparameters are continuous ranges, some are discrete ranges,
+and some are categorical choices; Ax is able to handle all of these types of parameters
+via its `RangeParameterConfig` and `ChoiceParameterConfig` classes.
+
+```python
+# Configure and experiment with the desired parameters
+client.configure_experiment(
+    parameters=[
+        ChoiceParameterConfig(
+            name="loss",
+            parameter_type="str",
+            values=[
+                "hinge",
+                "log_loss",
+                "squared_hinge",
+                "modified_huber",
+                "perceptron",
+            ],
+            is_ordered=False,
+        ),
+        ChoiceParameterConfig(
+            name="penalty",
+            parameter_type="str",
+            values=["l1", "l2", "elasticnet"],
+            is_ordered=False,
+        ),
+        ChoiceParameterConfig(
+            name="learning_rate",
+            parameter_type="str",
+            values=["constant", "optimal", "invscaling", "adaptive"],
+            is_ordered=False,
+        ),
+        RangeParameterConfig(
+            name="alpha",
+            bounds=(1e-8, 100),
+            parameter_type="float",
+            scaling="log",  # Sample this parameter in log transformed space
+        ),
+        RangeParameterConfig(
+            name="eta0",
+            bounds=(1e-8, 1),
+            parameter_type="float",
+            scaling="log",
+        ),
+        RangeParameterConfig(
+            name="batch_size",
+            bounds=(5, 500),
+            parameter_type="int",
+        ),
+    ]
+)
+```
+
+## Step 4: Configure Optimization
+
+Now, we must set up the optimization objective in `Client`, where `objective` is a
+string that specifies which metric we would like to optimize and the direction (higher
+or lower) that is considered optimal.
+
+In our example we want to consider both performance and computational cost implications
+of hyperparameter modifications. `scikit-learn` models use a function called `score` to
+report the mean accuracy of the model, and in our optimization we should seek to
+maximize this value. Since model training can be a very expensive process, especially
+for large models, this can represent a significant cost.
+
+Let's configure Ax to maximize score while minimizing training time. We call this a
+multi-objective optimization, and rather than returning a single best parameterization
+we return a Pareto frontier of points which represent optimal tradeoffs between all
+metrics present. Multi-objective optimization is useful for competing metrics where a
+gain in one metric may represent a regression in the other.
+
+In these settings we can also specify outcome constraints, which indicate that if a
+metric result falls outside of the specified threshold we are not interested in any
+result, regardless of the wins observed in any other metric. For a concrete example,
+imagine Ax finding a parameterization that trains in no time at all but has an score no
+better than if the model were guessing at random.
+
+For this toy example let's configure Ax to maximize score and minimize training time,
+but avoid any hyperparameter configurations that result in a mean accuracy score of less
+than 85% or a training time greater than 2 seconds.
+
+```python
+client.configure_optimization(
+    objective="score, -training_time",
+    outcome_constraints=["score >= 0.85", "training_time <= 2"],
+)
+```
+
+## Step 5: Run Trials with early stopping
+
+Before we begin our Bayesian optimization loop, we can attach the data we collected from
+triaing `SGDClassifier` with default hyperparameters. This will give our experiment a
+head start by providing a datapoint to our surrogate model. Because these are the
+default settings provided by `scikit-learn`, it's likely they will be pretty good and
+will provide the optimization with a promising start. It is always advantageous to
+attach any existing data to an experiment to improve performance.
+
+```python
+trial_index = client.attach_baseline(
+    parameters={
+        "loss": clf.loss,
+        "penalty": clf.penalty,
+        "alpha": clf.alpha,
+        "learning_rate": clf.learning_rate,
+        "eta0": clf.eta0
+        + 1e-8,  # Default eta is 0.0, so add a small value to avoid division by zero
+        "batch_size": batch_size,
+    }
+)
+
+client.complete_trial(
+    trial_index=trial_index,
+    raw_data={"score": score, "training_time": training_time},
+)
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:19:39] ax.api.client: Trial 0 marked COMPLETED.
+<enum 'TrialStatus'>.COMPLETED`
+}
+</CellOutput>
+
+After attaching the initial trial, we will begin the experimentation loop by writing a
+for loop to execute our full experimentation budget of 30 trials. In each iteration we
+will ask Ax for the next trials (in this case just one), then instantiate an
+`SGDClassifier` with the suggested hyperparameters. Next we will define two inner loops
+to perform minibatch training, in which we divide the train set into a number of smaller
+batches and train one epoch of stochastic gradient descent at a time. After each epoch
+we will report the score and the time.
+
+Because training machine learning models is expensive, we will utilize Ax's early
+stopping functionality to kill trials unlikely to produce optimal results before they
+have been completed. After data has been attached we will ask the `Client` whether or
+not we should stop the trial, and if it advises us to do so we will report it early
+stopped and exit out of the training loop. By early stopping, we proactively save
+compute without regressing optimization performance.
+
+```python
+for _ in range(20): # Run 20 rounds of 1 trial each
+    trials = client.get_next_trials(max_trials=1)
+    for trial_index, parameters in trials.items():
+        clf = sklearn.linear_model.SGDClassifier(
+            loss=parameters["loss"],
+            penalty=parameters["penalty"],
+            alpha=parameters["alpha"],
+            learning_rate=parameters["learning_rate"],
+            eta0=parameters["eta0"],
+        )
+
+        batch_size = assert_is_instance(parameters["batch_size"], int)
+        n_batches = X_train.shape[0] // batch_size
+
+        # Create a flag to track whether the trial was stopped early
+        is_early_stopped = False
+
+        start_time = time.monotonic()
+        for epoch in range(20):
+            for i in range(n_batches):
+                # Calculate the minibatch and fit the model
+                start = i * batch_size
+                end = start + batch_size
+
+                X_batch = X_train[start:end]
+                y_batch = y_train[start:end]
+
+                clf.partial_fit(X_batch, y_batch, classes=classes)
+
+            # Evaluate the model and report the score back to Ax
+            score = clf.score(X_test, y_test)
+
+            client.attach_data(
+                trial_index=trial_index,
+                raw_data={"score": score, "training_time": time.monotonic() - start_time},
+                progression=epoch + 1,
+            )
+
+            # If the trial is underperforming, stop it
+            if client.should_stop_trial_early(trial_index=trial_index):
+                is_early_stopped = True
+                client.mark_trial_early_stopped(trial_index=trial_index)
+                break
+
+        if is_early_stopped:
+            break
+
+
+        if not is_early_stopped:
+            client.complete_trial(trial_index=trial_index)
+
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:19:39] ax.api.client: GenerationStrategy(name='Center+Sobol+MBM:fast', nodes=[CenterGenerationNode(next_node_name='Sobol', use_existing_trials_for_initialization=True), GenerationNode(name='Sobol', generator_specs=[GeneratorSpec(generator_enum=Sobol, generator_key_override=None)], transition_criteria=[MinTrials(transition_to='MBM'), MinTrials(transition_to='MBM')], suggested_experiment_status=ExperimentStatus.INITIALIZATION, pausing_criteria=[MaxTrialsAwaitingData(threshold=5)]), GenerationNode(name='MBM', generator_specs=[GeneratorSpec(generator_enum=BoTorch, generator_key_override=None)], transition_criteria=None, suggested_experiment_status=ExperimentStatus.OPTIMIZATION, pausing_criteria=None)]) chosen based on user input and problem structure.
+[INFO 12-23 23:19:39] ax.api.client: Generated new trial 1 with parameters {'alpha': 7.5e-05, 'eta0': 0.0, 'batch_size': 260, 'loss': 'squared_hinge', 'penalty': 'l2', 'learning_rate': 'constant'} using GenerationNode Sobol.
+[WARNING 12-23 23:19:39] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:39] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:39] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:39] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:39] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:39] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:19:40] ax.api.client: Trial 1 marked COMPLETED.
+[INFO 12-23 23:19:40] ax.api.client: Generated new trial 2 with parameters {'alpha': 0.003091, 'eta0': 0.005771, 'batch_size': 219, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'invscaling'} using GenerationNode Sobol.
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:40] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:41] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:19:42] ax.api.client: Trial 2 marked COMPLETED.
+[INFO 12-23 23:19:42] ax.api.client: Generated new trial 3 with parameters {'alpha': 0.0, 'eta0': 9.2e-05, 'batch_size': 82, 'loss': 'squared_hinge', 'penalty': 'elasticnet', 'learning_rate': 'invscaling'} using GenerationNode Sobol.
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:19:44] ax.api.client: Trial 3 marked COMPLETED.
+[INFO 12-23 23:19:44] ax.api.client: Generated new trial 4 with parameters {'alpha': 41.355121, 'eta0': 0.131412, 'batch_size': 398, 'loss': 'log_loss', 'penalty': 'l1', 'learning_rate': 'optimal'} using GenerationNode Sobol.
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:44] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:45] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:45] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:45] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:45] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:45] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:19:45] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:19:45] ax.api.client: Trial 4 marked COMPLETED.
+[INFO 12-23 23:20:07] ax.api.client: Generated new trial 5 with parameters {'alpha': 0.000246, 'eta0': 0.011209, 'batch_size': 116, 'loss': 'hinge', 'penalty': 'l2', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:07] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:08] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:08] ax.api.client: Trial 5 marked COMPLETED.
+[INFO 12-23 23:20:10] ax.api.client: Generated new trial 6 with parameters {'alpha': 0.0, 'eta0': 0.000803, 'batch_size': 150, 'loss': 'hinge', 'penalty': 'l2', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:11] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:11] ax.api.client: Trial 6 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [0.9]
+- Thresholds: [0.913888888888889]
+- Number of trials: [6]
+- Trial indices: [[1, 2, 4, 3, 6, 5]]
+[INFO 12-23 23:20:11] ax.api.client: Trial 6 marked EARLY_STOPPED.
+[INFO 12-23 23:20:13] ax.api.client: Generated new trial 7 with parameters {'alpha': 0.000119, 'eta0': 0.015216, 'batch_size': 250, 'loss': 'hinge', 'penalty': 'elasticnet', 'learning_rate': 'invscaling'} using GenerationNode MBM.
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:13] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:14] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:14] ax.api.client: Trial 7 marked COMPLETED.
+[INFO 12-23 23:20:17] ax.api.client: Generated new trial 8 with parameters {'alpha': 0.001237, 'eta0': 0.077635, 'batch_size': 398, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:17] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:17] ax.api.client: Trial 8 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.9333333333333333]
+- Thresholds: [0.9347222222222222]
+- Number of trials: [8]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 8]]
+[INFO 12-23 23:20:17] ax.api.client: Trial 8 marked EARLY_STOPPED.
+[INFO 12-23 23:20:20] ax.api.client: Generated new trial 9 with parameters {'alpha': 100.0, 'eta0': 8.3e-05, 'batch_size': 398, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:20] ax.api.client: Trial 9 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.1]
+- Thresholds: [0.9333333333333333]
+- Number of trials: [9]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 8, 9]]
+[INFO 12-23 23:20:20] ax.api.client: Trial 9 marked EARLY_STOPPED.
+[INFO 12-23 23:20:23] ax.api.client: Generated new trial 10 with parameters {'alpha': 1.3e-05, 'eta0': 0.002192, 'batch_size': 397, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:23] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:23] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:23] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:23] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:23] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:23] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:23] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:24] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:24] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:24] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:24] ax.api.client: Trial 10 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.8694444444444445]
+- Thresholds: [0.9291666666666667]
+- Number of trials: [10]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 8, 9, 10]]
+[INFO 12-23 23:20:24] ax.api.client: Trial 10 marked EARLY_STOPPED.
+[INFO 12-23 23:20:27] ax.api.client: Generated new trial 11 with parameters {'alpha': 0.0, 'eta0': 0.066442, 'batch_size': 398, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:27] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:28] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:28] ax.api.client: Trial 11 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [0.9166666666666666]
+- Thresholds: [0.9222222222222223]
+- Number of trials: [8]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 11]]
+[INFO 12-23 23:20:28] ax.api.client: Trial 11 marked EARLY_STOPPED.
+[INFO 12-23 23:20:31] ax.api.client: Generated new trial 12 with parameters {'alpha': 0.0, 'eta0': 0.004865, 'batch_size': 152, 'loss': 'hinge', 'penalty': 'l2', 'learning_rate': 'invscaling'} using GenerationNode MBM.
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:31] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:32] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:32] ax.api.client: Trial 12 marked COMPLETED.
+[INFO 12-23 23:20:37] ax.api.client: Generated new trial 13 with parameters {'alpha': 70.822118, 'eta0': 0.039352, 'batch_size': 386, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:37] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:37] ax.api.client: Trial 13 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.08333333333333333]
+- Thresholds: [0.9333333333333333]
+- Number of trials: [13]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 8, 11, 10, 13, 12, 9]]
+[INFO 12-23 23:20:37] ax.api.client: Trial 13 marked EARLY_STOPPED.
+[INFO 12-23 23:20:42] ax.api.client: Generated new trial 14 with parameters {'alpha': 2e-06, 'eta0': 1.0, 'batch_size': 155, 'loss': 'hinge', 'penalty': 'l2', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:20:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:42] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:43] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:43] ax.api.client: Trial 14 should be stopped early: Trial objective values at progressions in [11.00, 11.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [11.0]
+- Underperforms: [True]
+- Trial objective values: [0.9083333333333333]
+- Thresholds: [0.9222222222222223]
+- Number of trials: [10]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 11, 14, 12]]
+[INFO 12-23 23:20:43] ax.api.client: Trial 14 marked EARLY_STOPPED.
+[INFO 12-23 23:20:45] ax.api.client: Generated new trial 15 with parameters {'alpha': 0.001193, 'eta0': 0.0, 'batch_size': 5, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'invscaling'} using GenerationNode MBM.
+[WARNING 12-23 23:20:47] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:48] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:49] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:50] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:51] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:52] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:54] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:55] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:56] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:20:57] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:20:57] ax.api.client: Trial 15 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.625]
+- Thresholds: [0.9333333333333333]
+- Number of trials: [15]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 8, 13, 14, 15, 12, 11, 10, 9]]
+[INFO 12-23 23:20:57] ax.api.client: Trial 15 marked EARLY_STOPPED.
+[INFO 12-23 23:21:00] ax.api.client: Generated new trial 16 with parameters {'alpha': 0.000202, 'eta0': 1.0, 'batch_size': 251, 'loss': 'log_loss', 'penalty': 'l2', 'learning_rate': 'constant'} using GenerationNode MBM.
+[WARNING 12-23 23:21:00] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:00] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:00] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:00] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:00] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:00] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:00] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:01] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:01] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:01] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:21:01] ax.api.client: Trial 16 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.9111111111111111]
+- Thresholds: [0.9291666666666667]
+- Number of trials: [16]
+- Trial indices: [[1, 2, 4, 3, 6, 7, 5, 15, 13, 14, 16, 12, 11, 10, 9, 8]]
+[INFO 12-23 23:21:01] ax.api.client: Trial 16 marked EARLY_STOPPED.
+[INFO 12-23 23:21:04] ax.api.client: Generated new trial 17 with parameters {'alpha': 0.002471, 'eta0': 1.0, 'batch_size': 253, 'loss': 'log_loss', 'penalty': 'l2', 'learning_rate': 'invscaling'} using GenerationNode MBM.
+[WARNING 12-23 23:21:04] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:04] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:04] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:05] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:21:05] ax.api.client: Trial 17 should be stopped early: Trial objective values at progressions in [14.00, 14.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [14.0]
+- Underperforms: [True]
+- Trial objective values: [0.9444444444444444]
+- Thresholds: [0.9458333333333333]
+- Number of trials: [8]
+- Trial indices: [[1, 2, 4, 3, 7, 5, 12, 17]]
+[INFO 12-23 23:21:05] ax.api.client: Trial 17 marked EARLY_STOPPED.
+[INFO 12-23 23:21:09] ax.api.client: Generated new trial 18 with parameters {'alpha': 0.000424, 'eta0': 1.0, 'batch_size': 396, 'loss': 'log_loss', 'penalty': 'elasticnet', 'learning_rate': 'invscaling'} using GenerationNode MBM.
+[WARNING 12-23 23:21:09] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:09] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:09] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:09] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:10] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:21:11] ax.api.client: Trial 18 marked COMPLETED.
+[INFO 12-23 23:21:15] ax.api.client: Generated new trial 19 with parameters {'alpha': 0.003699, 'eta0': 0.075114, 'batch_size': 393, 'loss': 'squared_hinge', 'penalty': 'elasticnet', 'learning_rate': 'optimal'} using GenerationNode MBM.
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:15] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:16] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:16] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:21:16] ax.api.client: Trial 19 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.9222222222222223]
+- Thresholds: [0.9333333333333333]
+- Number of trials: [19]
+- Trial indices: [[1, 18, 3, 17, 15, 16, 4, 5, 7, 8, 13, 12, 6, 14, 10, 9, 2, 11, 19]]
+[INFO 12-23 23:21:16] ax.api.client: Trial 19 marked EARLY_STOPPED.
+[INFO 12-23 23:21:19] ax.api.client: Generated new trial 20 with parameters {'alpha': 0.0, 'eta0': 0.026581, 'batch_size': 232, 'loss': 'log_loss', 'penalty': 'l2', 'learning_rate': 'constant'} using GenerationNode MBM.
+[WARNING 12-23 23:21:19] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:19] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:19] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:19] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:19] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[WARNING 12-23 23:21:20] ax.early_stopping.strategies.base: Dropped 1 row(s) with NaN values in the progression column ('step') for trial(s) [0].
+[INFO 12-23 23:21:20] ax.api.client: Trial 20 should be stopped early: Trial objective values at progressions in [10.00, 10.00] are all worse than 50.0-th percentile across comparable trials 
+- Progressions: [10.0]
+- Underperforms: [True]
+- Trial objective values: [0.8972222222222223]
+- Thresholds: [0.9291666666666667]
+- Number of trials: [20]
+- Trial indices: [[1, 3, 18, 17, 14, 15, 4, 16, 5, 8, 10, 9, 11, 12, 6, 13, 7, 2, 20, 19]]
+[INFO 12-23 23:21:20] ax.api.client: Trial 20 marked EARLY_STOPPED.`
+}
+</CellOutput>
+
+## Step 6: Analyze Results
+
+After running trials, you can analyze the results. Most commonly this means extracting
+the parameterization from the best performing trial you conducted.
+
+Since we are optimizing multiple objectives, rather than a single best point we want to
+get the Pareto frontier -- the set of points that presents optimal tradeoffs between
+maximizing score and minimizing training time.
+
+```python
+frontier = client.get_pareto_frontier()
+
+# Frontier is a list of tuples, where each tuple contains the parameters, the metric readings, the trial index, and the arm name for a point on the Pareto frontier
+for parameters, metrics, trial_index, arm_name in frontier:
+    print(f"Trial {trial_index} with {parameters=} and {metrics=}\n")
+```
+
+<CellOutput>
+{
+`Trial 8 with parameters={'loss': 'log_loss', 'penalty': 'elasticnet', 'alpha': 0.0012367371477721052, 'learning_rate': 'optimal', 'eta0': 0.07763493259338818, 'batch_size': 398} and metrics={'score': (np.float64(0.9310034982751338), 4.366249902429514e-05), 'training_time': (np.float64(0.5383557787747367), 0.0010017742061033293)}
+Trial 17 with parameters={'loss': 'log_loss', 'penalty': 'l2', 'alpha': 0.002470817755296808, 'learning_rate': 'invscaling', 'eta0': 1.0, 'batch_size': 253} and metrics={'score': (np.float64(0.9440481718634726), 4.618150582625648e-05), 'training_time': (np.float64(0.9142607753236536), 0.002161195231129411)}
+Trial 0 with parameters={'loss': 'hinge', 'penalty': 'l2', 'alpha': 0.0001, 'learning_rate': 'optimal', 'eta0': 0.01000001, 'batch_size': 143} and metrics={'score': (np.float64(0.9338131024562487), 2.9861694399399165e-05), 'training_time': (np.float64(0.7954783776079559), 0.0020579865790816007)}
+Trial 2 with parameters={'loss': 'log_loss', 'penalty': 'elasticnet', 'alpha': 0.0030914408949373113, 'learning_rate': 'invscaling', 'eta0': 0.005770642837722997, 'batch_size': 219} and metrics={'score': (np.float64(0.9586314138066313), 4.696979594067757e-05), 'training_time': (np.float64(1.2116703643686844), 0.0021811953567198845)}`
+}
+</CellOutput>
+
+## Step 7: Compute Analyses
+
+Ax can also produce a number of analyses to help interpret the results of the experiment
+via `client.compute_analyses`. Users can manually select which analyses to run, or can
+allow Ax to select which would be most relevant. In this case Ax selects the following:
+
+- **Arm Effects Plots** show the metric value for each
+  [arm](https://ax.dev/docs/next/glossary#arm) on the experiment. Ax produces one plot
+  using values from its internal surrogate model (this can be helpful for seeing the
+  true effect of an arm when evaluations are noisy) and another using the raw metric
+  values as observed.
+- **Scatter Plot** shows the effects of each trial on two metrics, and is useful for
+  understanding the trade-off between the two outcomes
+- **Summary** lists all trials generated along with their parameterizations,
+  observations, and miscellaneous metadata
+- **Sensitivity Analysis Plot** shows which parameters have the largest affect on the
+  objective using
+  [Sobol Indicies](https://en.wikipedia.org/wiki/Variance-based_sensitivity_analysis)
+- **Slice Plot** shows how the model predicts a single parameter effects the objective
+  along with a confidence interval
+- **Contour Plot** shows how the model predicts a pair of parameters effects the
+  objective as a 2D surface
+- **Cross Validation** helps to visualize how well the surrogate model is able to
+  predict out of sample points
+
+```python
+# display=True instructs Ax to sort then render the resulting analyses
+cards = client.compute_analyses(display=True)
+```
+
+**Modeled Arm Effects on score**
+
+Modeled effects on score. This plot visualizes predictions of the true metric changes
+for each arm based on Ax's model. This is the expected delta you would expect if you
+(re-)ran that arm. This plot helps in anticipating the outcomes and performance of arms
+based on the model's predictions. Note, flat predictions across arms indicate that the
+model predicts that there is no effect, meaning if you were to re-run the experiment,
+the delta you would see would be small and fall within the confidence interval indicated
+in the plot.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/53cf716f-75f4-4dcd-bc16-bbbc902f80ad.json')} />
+
+
+**Observed Arm Effects on score**
+
+Observed effects on score. This plot visualizes the effects from previously-run arms on
+a specific metric, providing insights into their performance. This plot allows one to
+compare and contrast the effectiveness of different arms, highlighting which
+configurations have yielded the most favorable outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/c9fa3bde-9540-474a-b778-2a45f7012e06.json')} />
+
+
+**Modeled Arm Effects on training_time**
+
+Modeled effects on training_time. This plot visualizes predictions of the true metric
+changes for each arm based on Ax's model. This is the expected delta you would expect if
+you (re-)ran that arm. This plot helps in anticipating the outcomes and performance of
+arms based on the model's predictions. Note, flat predictions across arms indicate that
+the model predicts that there is no effect, meaning if you were to re-run the
+experiment, the delta you would see would be small and fall within the confidence
+interval indicated in the plot.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/f7ea97e1-bbcf-498c-9353-e8e062694f90.json')} />
+
+
+**Observed Arm Effects on training_time**
+
+Observed effects on training_time. This plot visualizes the effects from previously-run
+arms on a specific metric, providing insights into their performance. This plot allows
+one to compare and contrast the effectiveness of different arms, highlighting which
+configurations have yielded the most favorable outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/751fc5cc-211c-4d18-b5ff-859f2783db60.json')} />
+
+
+**Modeled Effects: score vs. training_time**
+
+This plot displays the effects of each arm on the two selected metrics. It is useful for
+understanding the trade-off between the two metrics and for visualizing the Pareto
+frontier.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/6a195586-d7af-4d3c-a5ce-3056e29da54c.json')} />
+
+
+**Utility Progression**
+
+Shows the hypervolume of the Pareto frontier achieved so far across completed trials.
+The x-axis shows trial index. Only completed or early-stopped trials with complete
+metric data are included, so there may be gaps if some trials failed, were abandoned, or
+have incomplete data. The y-axis shows cumulative best hypervolume -- only improvements,
+so flat segments indicate trials that didn't improve the frontier. Hypervolume measures
+the volume of objective space dominated by the Pareto frontier. Infeasible trials
+(violating outcome constraints) don't contribute to the improvements.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/21a0209d-a83b-4e4c-9047-899f6d4b7ae6.json')} />
+
+
+**score by progression**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/a0f7b8cb-a96b-4753-80e7-6371ffc2f98e.json')} />
+
+
+**score by wallclock time**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/c90505ab-b9a8-4cb6-ab37-5e4bb2c1a145.json')} />
+
+
+**training_time by progression**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/a537586d-65a9-4414-bfee-6c353bf58d5c.json')} />
+
+
+**training_time by wallclock time**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/0f68efd6-7ad4-4d32-a6ec-7fbec5d4db10.json')} />
+
+
+**Pareto Frontier Trials for Experiment**
+
+Displays trials on the Pareto frontier based on raw observations. This reflects actual
+measured performance during execution. No trial is strictly better across all
+objectives. These trials represent optimal trade-offs between competing objectives. Use
+this to understand the available trade-offs and select a trial that best balances your
+optimization goals. Only considering COMPLETED trials.
+
+
+
+
+|    |   trial_index | arm_name   | trial_status   | generation_node   |    score |   training_time |    alpha |     eta0 |   batch_size | loss     | penalty    | learning_rate   |
+|---:|--------------:|:-----------|:---------------|:------------------|---------:|----------------:|---------:|---------:|-------------:|:---------|:-----------|:----------------|
+|  0 |             8 | 8_0        | EARLY_STOPPED  | MBM               | 0.933333 |        0.51738  | 0.001237 | 0.077635 |          398 | log_loss | elasticnet | optimal         |
+|  1 |             0 | baseline   | COMPLETED      | nan               | 0.938889 |        0.782176 | 0.0001   | 0.01     |          143 | hinge    | l2         | optimal         |
+|  2 |            17 | 17_0       | EARLY_STOPPED  | MBM               | 0.944444 |        0.915814 | 0.002471 | 1        |          253 | log_loss | l2         | invscaling      |
+|  3 |             2 | 2_0        | COMPLETED      | Sobol             | 0.961111 |        1.21122  | 0.003091 | 0.005771 |          219 | log_loss | elasticnet | invscaling      |
+
+
+**Summary for Experiment**
+
+High-level summary of the `Trial`-s in this `Experiment`
+
+
+
+
+|    |   trial_index | arm_name   | trial_status   | generation_node   |    score |   training_time | loss          | penalty    |         alpha | learning_rate   |        eta0 |   batch_size |
+|---:|--------------:|:-----------|:---------------|:------------------|---------:|----------------:|:--------------|:-----------|--------------:|:----------------|------------:|-------------:|
+|  0 |             0 | baseline   | COMPLETED      | nan               | 0.938889 |        0.782176 | hinge         | l2         |   0.0001      | optimal         | 0.01        |          143 |
+|  1 |             1 | 1_0        | COMPLETED      | Sobol             | 0.877778 |        1.0719   | squared_hinge | l2         |   7.52477e-05 | constant        | 1.47964e-07 |          260 |
+|  2 |             2 | 2_0        | COMPLETED      | Sobol             | 0.961111 |        1.21122  | log_loss      | elasticnet |   0.00309144  | invscaling      | 0.00577064  |          219 |
+|  3 |             3 | 3_0        | COMPLETED      | Sobol             | 0.936111 |        2.05502  | squared_hinge | elasticnet |   1.00166e-07 | invscaling      | 9.22698e-05 |           82 |
+|  4 |             4 | 4_0        | COMPLETED      | Sobol             | 0.111111 |        1.03502  | log_loss      | l1         |  41.3551      | optimal         | 0.131412    |          398 |
+|  5 |             5 | 5_0        | COMPLETED      | MBM               | 0.925    |        1.68941  | hinge         | l2         |   0.000245786 | optimal         | 0.0112087   |          116 |
+|  6 |             6 | 6_0        | EARLY_STOPPED  | MBM               | 0.9      |        0.780163 | hinge         | l2         |   1e-08       | optimal         | 0.000803353 |          150 |
+|  7 |             7 | 7_0        | COMPLETED      | MBM               | 0.944444 |        1.21282  | hinge         | elasticnet |   0.000118803 | invscaling      | 0.0152157   |          250 |
+|  8 |             8 | 8_0        | EARLY_STOPPED  | MBM               | 0.933333 |        0.51738  | log_loss      | elasticnet |   0.00123674  | optimal         | 0.0776349   |          398 |
+|  9 |             9 | 9_0        | EARLY_STOPPED  | MBM               | 0.1      |        0.532232 | log_loss      | elasticnet | 100           | optimal         | 8.25966e-05 |          398 |
+| 10 |            10 | 10_0       | EARLY_STOPPED  | MBM               | 0.869444 |        0.522956 | log_loss      | elasticnet |   1.33867e-05 | optimal         | 0.0021919   |          397 |
+| 11 |            11 | 11_0       | EARLY_STOPPED  | MBM               | 0.916667 |        0.590782 | log_loss      | elasticnet |   5.78111e-08 | optimal         | 0.0664423   |          398 |
+| 12 |            12 | 12_0       | COMPLETED      | MBM               | 0.952778 |        1.55935  | hinge         | l2         |   4.1842e-07  | invscaling      | 0.00486515  |          152 |
+| 13 |            13 | 13_0       | EARLY_STOPPED  | MBM               | 0.083333 |        0.563219 | log_loss      | elasticnet |  70.8221      | optimal         | 0.0393523   |          386 |
+| 14 |            14 | 14_0       | EARLY_STOPPED  | MBM               | 0.908333 |        0.8356   | hinge         | l2         |   1.98434e-06 | optimal         | 1           |          155 |
+| 15 |            15 | 15_0       | EARLY_STOPPED  | MBM               | 0.625    |       11.4675   | log_loss      | elasticnet |   0.00119269  | invscaling      | 1e-08       |            5 |
+| 16 |            16 | 16_0       | EARLY_STOPPED  | MBM               | 0.911111 |        0.614878 | log_loss      | l2         |   0.000202386 | constant        | 1           |          251 |
+| 17 |            17 | 17_0       | EARLY_STOPPED  | MBM               | 0.944444 |        0.915814 | log_loss      | l2         |   0.00247082  | invscaling      | 1           |          253 |
+| 18 |            18 | 18_0       | COMPLETED      | MBM               | 0.95     |        1.25647  | log_loss      | elasticnet |   0.000424099 | invscaling      | 1           |          396 |
+| 19 |            19 | 19_0       | EARLY_STOPPED  | MBM               | 0.922222 |        0.57615  | squared_hinge | elasticnet |   0.00369878  | optimal         | 0.0751143   |          393 |
+| 20 |            20 | 20_0       | EARLY_STOPPED  | MBM               | 0.897222 |        0.700993 | log_loss      | l2         |   2.3588e-07  | constant        | 0.0265813   |          232 |
+
+
+**Sensitivity Analysis for score**
+
+Understand how each parameter affects score according to a second-order sensitivity
+analysis.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/7d9b2d04-a8a1-4bd4-8fc4-5ef464f1a252.json')} />
+
+
+**score vs. alpha**
+
+The slice plot provides a one-dimensional view of predicted outcomes for score as a
+function of a single parameter, while keeping all other parameters fixed at their
+status_quo value (Arm baseline). This visualization helps in understanding the
+sensitivity and impact of changes in the selected parameter on the predicted metric
+outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/1d9cd865-24bf-46cb-b3d1-ff47688e7f44.json')} />
+
+
+**score vs. eta0**
+
+The slice plot provides a one-dimensional view of predicted outcomes for score as a
+function of a single parameter, while keeping all other parameters fixed at their
+status_quo value (Arm baseline). This visualization helps in understanding the
+sensitivity and impact of changes in the selected parameter on the predicted metric
+outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/54c8745c-f87a-4a6e-8109-16235d673a54.json')} />
+
+
+**score (Mean) vs. alpha, eta0**
+
+The contour plot visualizes the predicted outcomes for score across a two-dimensional
+parameter space, with other parameters held fixed at their status_quo value (Arm
+baseline). This plot helps in identifying regions of optimal performance and
+understanding how changes in the selected parameters influence the predicted outcomes.
+Contour lines represent levels of constant predicted values, providing insights into the
+gradient and potential optima within the parameter space.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/74266ea1-2d91-456d-937c-13865537994d.json')} />
+
+
+**Sensitivity Analysis for training_time**
+
+Understand how each parameter affects training_time according to a second-order
+sensitivity analysis.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/e03ec2a5-8fad-491a-93ce-875e89d1b8c8.json')} />
+
+
+**training_time vs. batch_size**
+
+The slice plot provides a one-dimensional view of predicted outcomes for training_time
+as a function of a single parameter, while keeping all other parameters fixed at their
+status_quo value (Arm baseline). This visualization helps in understanding the
+sensitivity and impact of changes in the selected parameter on the predicted metric
+outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/420caf08-3882-4b1d-a10d-c1a7c892ddd8.json')} />
+
+
+**training_time vs. eta0**
+
+The slice plot provides a one-dimensional view of predicted outcomes for training_time
+as a function of a single parameter, while keeping all other parameters fixed at their
+status_quo value (Arm baseline). This visualization helps in understanding the
+sensitivity and impact of changes in the selected parameter on the predicted metric
+outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/0dcdf998-63b7-49e9-98c6-be88ccd95687.json')} />
+
+
+**training_time (Mean) vs. alpha, eta0**
+
+The contour plot visualizes the predicted outcomes for training_time across a
+two-dimensional parameter space, with other parameters held fixed at their status_quo
+value (Arm baseline). This plot helps in identifying regions of optimal performance and
+understanding how changes in the selected parameters influence the predicted outcomes.
+Contour lines represent levels of constant predicted values, providing insights into the
+gradient and potential optima within the parameter space.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/629d156f-c8b8-42c6-a2ae-a07d4da24290.json')} />
+
+
+**Cross Validation for score (R^2 = 0.81)**
+
+The cross-validation plot displays the model fit for each metric in the experiment. It
+employs a leave-one-out approach, where the model is trained on all data except one
+sample, which is used for validation. The plot shows the predicted outcome for the
+validation set on the y-axis against its actual value on the x-axis. Points that align
+closely with the dotted diagonal line indicate a strong model fit, signifying accurate
+predictions. Additionally, the plot includes 95% confidence intervals that provide
+insight into the noise in observations and the uncertainty in model predictions. A
+horizontal, flat line of predictions indicates that the model has not picked up on
+sufficient signal in the data, and instead is just predicting the mean.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/4b257570-0c51-4cfa-af21-5435a56e4940.json')} />
+
+
+**Cross Validation for training_time (R^2 = 0.53)**
+
+The cross-validation plot displays the model fit for each metric in the experiment. It
+employs a leave-one-out approach, where the model is trained on all data except one
+sample, which is used for validation. The plot shows the predicted outcome for the
+validation set on the y-axis against its actual value on the x-axis. Points that align
+closely with the dotted diagonal line indicate a strong model fit, signifying accurate
+predictions. Additionally, the plot includes 95% confidence intervals that provide
+insight into the noise in observations and the uncertainty in model predictions. A
+horizontal, flat line of predictions indicates that the model has not picked up on
+sufficient signal in the data, and instead is just predicting the mean.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/0c8d6bc4-660a-4e94-bd7d-b91695dd0b21.json')} />
+
+
+**Summary of model fits**
+
+R<sup>2</sup> (coefficient of determination) measures how well the model predicts each
+metric. Higher values indicate better model fit. Metrics with R<sup>2</sup> >= 0.1 are
+highlighted in green.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/0e5eafa6-8814-446b-a5ff-91692d1c50eb.json')} />
+
+
+**Generation Strategy Graph**
+
+GenerationStrategy: Center+Sobol+MBM:fast
+
+Visualize the structure of a GenerationStrategy as a directed graph. Each node
+represents a GenerationNode in the strategy, and edges represent transitions between
+nodes based on TransitionCriterion. Edge labels show the criterion class names that
+trigger the transition.
+
+
+
+
+|    | node_name           | generators   | transitions                        | is_current   |
+|---:|:--------------------|:-------------|:-----------------------------------|:-------------|
+|  0 | CenterOfSearchSpace | nan          | -> Sobol: AutoTransitionAfterGen   | False        |
+|  1 | Sobol               | Sobol        | -> MBM: MinTrials(5), MinTrials(2) | False        |
+|  2 | MBM                 | BoTorch      | nan                                | True         |
+
+
+**Early Stopping Healthcheck**
+
+This experiment has 12 early stopped trial(s), but no early stopping strategy was
+provided to EarlyStoppingAnalysis. This typically happens when loading a historical
+experiment where early stopping was used, but the original strategy object was not
+passed to this analysis. To get accurate savings reporting, pass the original
+early_stopping_strategy to EarlyStoppingAnalysis.
+
+
+
+
+|    | Property             | Value                                             |
+|---:|:---------------------|:--------------------------------------------------|
+|  0 | Early Stopped Trials | 12                                                |
+|  1 | Problem Type         | Multi-objective                                   |
+|  2 | Action Required      | Pass the original early_stopping_strategy to E... |
+
+
+**Baseline Improvement Healthcheck**
+
+All 2 objective(s) improved over baseline.
+
+**Baseline arm:** 'baseline'
+
+**Objective-by-objective breakdown:**
+
+- **Metric `score` improved 2.37%** from `0.94` in arm `'baseline'` to `0.96` in arm
+  `'2_0'`.
+- **Metric `training_time` improved 33.85%** from `0.78` in arm `'baseline'` to `0.52`
+  in arm `'8_0'`.
+
+
+
+
+|    | Metric        | Status   | Details                                           |
+|---:|:--------------|:---------|:--------------------------------------------------|
+|  0 | score         | Improved | **Metric `score` improved 2.37%** from `0.94` ... |
+|  1 | training_time | Improved | **Metric `training_time` improved 33.85%** fro... |
+
+## Conclusion
+
+This tutorial demonstates Ax's ability to solve AutoML tasks with in a resource
+efficient manor. We configured a complex optimization which captures the nuanced goals
+of the experiment and utilized early stopping to save resources by killing training runs
+unlikely to produce optimal results.
+
+While this tutorial shows how to use Ax for HPO on an `SGDClassifier`, the same
+techniques can be used for many different AutoML tasks such as feature selection,
+architecture search, and more.
+

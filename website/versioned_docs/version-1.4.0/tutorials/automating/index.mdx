@@ -1,0 +1,630 @@
+---
+"title": "Automating Orchestration"
+"sidebar_label": "Automating Orchestration"
+---
+
+import LinkButtons from "@site/src/components/LinkButtons.jsx";
+import CellOutput from "@site/src/components/CellOutput.jsx";
+import {PlotlyFigure} from "@site/src/components/Plotting.jsx";
+
+<LinkButtons
+  githubUrl="https://github.com/facebook/ax/blob/main/tutorials/automating/automating.ipynb"
+  colabUrl="https://colab.research.google.com/github/facebook/ax/blob/main/tutorials/automating/automating.ipynb"
+/>
+
+# Automating Orchestration
+
+Previously, we've demonstrated [using Ax for ask-tell optimization](../getting_started),
+a paradigm in which we "ask" Ax for candidate configurations and "tell" Ax our
+observations. This can be effective in many scenarios, and it can be automated through
+use of flow control statements like `for` and `while` loops. However there are some
+situations where it would be beneficial to allow Ax to orchestrate the entire
+optimization: deploying trials to external systems, polling their status, and reading
+their results. This can be common in a number of real world engineering tasks,
+including:
+
+- **Large scale machine learning experiments** running workloads on high-performance
+  computing clusters
+- **A/B tests** conducted using an external experimentation platform
+- **Materials science** optimizations utilizing a self-driving laboratory
+
+Ax's `Client` can orchestrate automated adaptive experiments like this using its method
+`run_trials`. Users create custom classes which implement Ax's `IMetric` and `IRunner`
+protocols to handle data fetching and trial deployment respectively. Then, users simply
+configure their `Client` as they would normally and call `run_trials`; Ax will deploy
+trials, fetch data, generate candidates, and repeat as necessary. Ax can manage complex
+orchestration tasks including launching multiple trials in parallel while still
+respecting a user-defined concurrency limit, and gracefully handling trial failure by
+allowing the experiment to continue even if some trials do not complete successfully or
+data fetching fails.
+
+In this tutorial we will optimize the Hartmann6 function as before, but we will
+configure custom Runners and Metrics to mimic an external execution system. The Runner
+will calculate Hartmann6 with the appropriate parameters, write the result to a file,
+and tell Ax the trial is ready after 5 seconds. The Metric will find the appropriate
+file and report the results back to Ax.
+
+### Learning Objectives
+
+- Learn when it can be appropriate and/or advantageous to run Ax in a closed-loop
+- Configure custom Runners and Metrics, allowing Ax to deploy trials and fetch data
+  automatically
+- Understand tradeoffs between parallelism and optimization performance
+
+### Prerequisites
+
+- Understanding of [adaptive experimentation](../../intro-to-ae.mdx) and
+  [Bayesian optimization](../../intro-to-bo.mdx)
+- Familiarity with
+  [configuring and conducting experiments in Ax](../getting_started/index.mdx)
+
+## Step 1: Import Necessary Modules
+
+First, ensure you have all the necessary imports:
+
+```python
+import os
+import time
+from typing import Any, Mapping
+
+import numpy as np
+from ax.api.client import Client
+from ax.api.configs import RangeParameterConfig
+from ax.api.protocols.metric import IMetric
+from ax.api.protocols.runner import IRunner, TrialStatus
+from ax.api.types import TParameterization
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:16:11] ax.storage.sqa_store.with_db_settings_base: Ax SQL storage initialized with SQLAlchemy 1.4.17`
+}
+</CellOutput>
+
+# Step 2: Defining our custom Runner and Metric
+
+As stated before, we will be creating custom Runner and Metric classes to mimic an
+external system. Let's start by defining our Hartmann6 function as before.
+
+```python
+# Hartmann6 function
+def hartmann6(x1, x2, x3, x4, x5, x6):
+    alpha = np.array([1.0, 1.2, 3.0, 3.2])
+    A = np.array([
+        [10, 3, 17, 3.5, 1.7, 8],
+        [0.05, 10, 17, 0.1, 8, 14],
+        [3, 3.5, 1.7, 10, 17, 8],
+        [17, 8, 0.05, 10, 0.1, 14]
+    ])
+    P = 10**-4 * np.array([
+        [1312, 1696, 5569, 124, 8283, 5886],
+        [2329, 4135, 8307, 3736, 1004, 9991],
+        [2348, 1451, 3522, 2883, 3047, 6650],
+        [4047, 8828, 8732, 5743, 1091, 381]
+    ])
+
+    outer = 0.0
+    for i in range(4):
+        inner = 0.0
+        for j, x in enumerate([x1, x2, x3, x4, x5, x6]):
+            inner += A[i, j] * (x - P[i, j])**2
+        outer += alpha[i] * np.exp(-inner)
+    return -outer
+
+hartmann6(0.1, 0.45, 0.8, 0.25, 0.552, 1.0)
+```
+
+<CellOutput>
+{
+`np.float64(-0.4878737485613134)`
+}
+</CellOutput>
+
+Next, we will define the `MockRunner`. The `MockRunner` requires two methods:
+`run_trial` and `poll_trial`.
+
+`run_trial` deploys a trial to the external system with the given parameters. In this
+case, we will simply save a file containing the result of a call to the Hartmann6
+function.
+
+`poll_trial` queries the external system to see if the trial has completed, failed, or
+if it's still running. In this mock example, we will check to see how many seconds have
+elapsed since the `run_trial` was called and only report a trial as completed once 5
+seconds have elapsed.
+
+Runners may also optionally implement a `stop_trial` method to terminate a trial's
+execution before it has completed. This is necessary for using
+[early stopping](../early_stopping) in closed-loop experimentation, but we will skip
+this for now.
+
+```python
+class MockRunner(IRunner):
+    def run_trial(
+        self, trial_index: int, parameterization: TParameterization
+    ) -> dict[str, Any]:
+        file_name = f"{int(time.time())}.txt"
+
+        x1 = parameterization["x1"]
+        x2 = parameterization["x2"]
+        x3 = parameterization["x3"]
+        x4 = parameterization["x4"]
+        x5 = parameterization["x5"]
+        x6 = parameterization["x6"]
+
+        result = hartmann6(x1, x2, x3, x4, x5, x6)
+
+        with open(file_name, "w") as f:
+            f.write(f"{result}")
+
+        return {"file_name": file_name}
+
+    def poll_trial(
+        self, trial_index: int, trial_metadata: Mapping[str, Any]
+    ) -> TrialStatus:
+        file_name = trial_metadata["file_name"]
+        time_elapsed = time.time() - int(file_name[:4])
+
+        if time_elapsed < 5:
+            return TrialStatus.RUNNING
+
+        return TrialStatus.COMPLETED
+```
+
+It's worthwhile to instantiate your Runner and test it is behaving as expected. Let's
+deploy a mock trial by manually calling `run_trial` and ensuring it creates a file.
+
+```python
+runner = MockRunner()
+
+trial_metadata = runner.run_trial(
+    trial_index=-1,
+    parameterization={
+        "x1": 0.1,
+        "x2": 0.45,
+        "x3": 0.8,
+        "x4": 0.25,
+        "x5": 0.552,
+        "x6": 1.0,
+    },
+)
+
+os.path.exists(trial_metadata["file_name"])
+```
+
+<CellOutput>
+{
+`True`
+}
+</CellOutput>
+
+Now, we will implement the Metric. Metrics only need to implement a `fetch` method,
+which returns a progression value (i.e. a step in a timeseries) and an observation
+value. Note that the observation can either be a simple float or a (mean, SEM) pair if
+the external system can report observed noise.
+
+In this case, we have neither a relevant progression value nor observed noise so we will
+simply read the file and report `(0, value)`.
+
+```python
+class MockMetric(IMetric):
+    def fetch(
+        self,
+        trial_index: int,
+        trial_metadata: Mapping[str, Any],
+    ) -> tuple[int, float | tuple[float, float]]:
+        file_name = trial_metadata["file_name"]
+
+        with open(file_name, 'r') as file:
+            value = float(file.readline())
+            return (0, value)
+```
+
+Again, let's validate the Metric created above by instantiating it and reporting the
+value from the file generated during testing of the Runner.
+
+```python
+# Note: all Metrics must have a name. This will become relevant when attaching metrics to the Client
+hartmann6_metric = MockMetric(name="hartmann6")
+
+hartmann6_metric.fetch(trial_index=-1, trial_metadata=trial_metadata)
+```
+
+<CellOutput>
+{
+`(0, -0.4878737485613134)`
+}
+</CellOutput>
+
+## Step 3: Initialize the Client and Configure the Experiment
+
+Finally, we can initialize the `Client` and configure the experiment as before. This
+will be familiar to readers of the
+[Getting Started with Ax tutorial](../getting_started) -- the only difference is we will
+attach the previously defined Runner and Metric by calling `configure_runner` and
+`configure_metrics` respectively.
+
+Note that when initializing `hartmann6_metric` we set `name=hartmann6`, matching the
+objective we now set in `configure_optimization`. The `configure_metrics` method uses
+this name to ensure that data fetched by this Metric is used correctly during the
+experiment. Be careful to correctly set the name of the Metric to reflect its use as an
+objective or outcome constraint.
+
+```python
+client = Client()
+# Define six float parameters for the Hartmann6 function
+parameters = [
+    RangeParameterConfig(name=f"x{i + 1}", parameter_type="float", bounds=(0, 1))
+    for i in range(6)
+]
+
+client.configure_experiment(
+    parameters=parameters,
+    # The following arguments are only necessary when saving to the DB
+    name="hartmann6_experiment",
+    description="Optimization of the Hartmann6 function",
+    owner="developer",
+)
+client.configure_optimization(objective="-hartmann6")
+```
+
+```python
+client.configure_runner(runner=runner)
+client.configure_metrics(metrics=[hartmann6_metric])
+```
+
+## Step 5: Run trials
+
+Once the `Client` has been configured, we can begin running trials.
+
+Internally, Ax uses a class named `Scheduler` to orchestrate the trial deployment,
+polling, data fetching, and candidate generation.
+
+![Scheduler state machine](assets/img/scheduler_state_machine.png)
+
+The `run_trials` method provides users with control over various orchestration settings
+as well as the total maximum number of trials to evaluate:
+
+- `parallelism` defines the maximum number of trials that may be run at once. If your
+  external system supports multiple evaluations in parallel, increasing this number can
+  significantly decrease experimentation time. However, it is important to note that as
+  parallelism increases, optimiztion performance often decreases. This is because
+  adaptive experimentation methods rely on previously observed data for candidate
+  generation -- the more tirals that have been observed prior to generation of a new
+  candidate, the more accurate Ax's model will be for generation of that candidate.
+- `tolerated_trial_failure_rate` sets the proportion of trials are allowed to fail
+  before Ax raises an Exception. Depending on how expensive a single trial is to
+  evaluate or how unreliable trials are expected to be, the experimenter may want to be
+  notified as soon as a single trial fails or they may not care until more than half the
+  trials are failing. Set this value as is appropriate for your context.
+- `initial_seconds_between_polls` sets the frequency at which the status of a trial is
+  checked and the results are attempted to be fetched. Set this to be low for trials
+  that are expected to complete quickly or high for trials the are expected to take a
+  long time.
+
+```python
+client.run_trials(
+    max_trials=30,
+    parallelism=3,
+    tolerated_trial_failure_rate=0.1,
+    initial_seconds_between_polls=1,
+)
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:16:11] ax.api.client: GenerationStrategy(name='Center+Sobol+MBM:fast', nodes=[CenterGenerationNode(next_node_name='Sobol', use_existing_trials_for_initialization=True), GenerationNode(name='Sobol', generator_specs=[GeneratorSpec(generator_enum=Sobol, generator_key_override=None)], transition_criteria=[MinTrials(transition_to='MBM'), MinTrials(transition_to='MBM')], suggested_experiment_status=ExperimentStatus.INITIALIZATION, pausing_criteria=[MaxTrialsAwaitingData(threshold=5)]), GenerationNode(name='MBM', generator_specs=[GeneratorSpec(generator_enum=BoTorch, generator_key_override=None)], transition_criteria=None, suggested_experiment_status=ExperimentStatus.OPTIMIZATION, pausing_criteria=None)]) chosen based on user input and problem structure.
+[INFO 12-23 23:16:11] Orchestrator: Orchestrator requires experiment to have immutable search space and optimization config. Setting property immutable_search_space_and_opt_config to True on experiment.
+[INFO 12-23 23:16:11] Orchestrator: Running trials [0]...
+[INFO 12-23 23:16:12] Orchestrator: Running trials [1]...
+[INFO 12-23 23:16:13] Orchestrator: Running trials [2]...
+[INFO 12-23 23:16:14] Orchestrator: Retrieved COMPLETED trials: 0 - 2.
+[INFO 12-23 23:16:14] Orchestrator: Running trials [3]...
+[INFO 12-23 23:16:15] Orchestrator: Running trials [4]...
+[INFO 12-23 23:16:17] Orchestrator: Running trials [5]...
+[INFO 12-23 23:16:18] Orchestrator: Retrieved COMPLETED trials: 3 - 5.
+[INFO 12-23 23:16:18] Orchestrator: Running trials [6]...
+[INFO 12-23 23:16:20] Orchestrator: Running trials [7]...
+[INFO 12-23 23:16:21] Orchestrator: Running trials [8]...
+[INFO 12-23 23:16:22] Orchestrator: Retrieved COMPLETED trials: 6 - 8.
+[INFO 12-23 23:16:23] Orchestrator: Running trials [9]...
+[INFO 12-23 23:16:24] Orchestrator: Running trials [10]...
+[INFO 12-23 23:16:26] Orchestrator: Running trials [11]...
+[INFO 12-23 23:16:27] Orchestrator: Retrieved COMPLETED trials: 9 - 11.
+[INFO 12-23 23:16:28] Orchestrator: Running trials [12]...
+[INFO 12-23 23:16:29] Orchestrator: Running trials [13]...
+[INFO 12-23 23:16:31] Orchestrator: Running trials [14]...
+[INFO 12-23 23:16:32] Orchestrator: Retrieved COMPLETED trials: 12 - 14.
+[INFO 12-23 23:16:32] Orchestrator: Running trials [15]...
+[INFO 12-23 23:16:34] Orchestrator: Running trials [16]...
+[INFO 12-23 23:16:35] Orchestrator: Running trials [17]...
+[INFO 12-23 23:16:36] Orchestrator: Retrieved COMPLETED trials: 15 - 17.
+[INFO 12-23 23:16:37] Orchestrator: Running trials [18]...
+[INFO 12-23 23:16:38] Orchestrator: Running trials [19]...
+[INFO 12-23 23:16:39] Orchestrator: Running trials [20]...
+[INFO 12-23 23:16:40] Orchestrator: Retrieved COMPLETED trials: 18 - 20.
+[INFO 12-23 23:16:41] Orchestrator: Running trials [21]...
+[INFO 12-23 23:16:42] Orchestrator: Running trials [22]...
+[INFO 12-23 23:16:44] Orchestrator: Running trials [23]...
+[INFO 12-23 23:16:45] Orchestrator: Retrieved COMPLETED trials: 21 - 23.
+[INFO 12-23 23:16:45] Orchestrator: Running trials [24]...
+[INFO 12-23 23:16:46] Orchestrator: Running trials [25]...
+[INFO 12-23 23:16:48] Orchestrator: Running trials [26]...
+[INFO 12-23 23:16:49] Orchestrator: Retrieved COMPLETED trials: 24 - 26.
+[INFO 12-23 23:16:49] Orchestrator: Running trials [27]...
+[INFO 12-23 23:16:51] Orchestrator: Running trials [28]...
+[INFO 12-23 23:16:52] Orchestrator: Running trials [29]...
+[INFO 12-23 23:16:53] Orchestrator: Retrieved COMPLETED trials: 27 - 29.`
+}
+</CellOutput>
+
+## Step 6: Analyze Results
+
+As before, Ax can compute the best parameterization observed and produce a number of
+analyses to help interpret the results of the experiment.
+
+It is also worth noting that the experiment can be resumed at any time using Ax's
+storage functionality. When configured to use a SQL databse, the `Client` saves a
+snapshot of itself at various points throughout the call to `run_trials`, making it
+incredibly easy to continue optimization after an unexpected failure. You can learn more
+about storage in Ax [here](../../recipes/experiment-to-json).
+
+```python
+best_parameters, prediction, index, name = client.get_best_parameterization()
+print("Best Parameters:", best_parameters)
+print("Prediction (mean, variance):", prediction)
+```
+
+<CellOutput>
+{
+`Best Parameters: {'x1': 0.04801930283112603, 'x2': 0.14443939545765905, 'x3': 0.4397175178085911, 'x4': 0.28229929301850276, 'x5': 0.2844488331703073, 'x6': 0.6310421070121391}
+Prediction (mean, variance): {'hartmann6': (np.float64(-2.969377842548779), np.float64(0.002590495812329791))}`
+}
+</CellOutput>
+
+```python
+# display=True instructs Ax to sort then render the resulting analyses
+cards = client.compute_analyses(display=True)
+```
+
+**Modeled Arm Effects on hartmann6**
+
+Modeled effects on hartmann6. This plot visualizes predictions of the true metric
+changes for each arm based on Ax's model. This is the expected delta you would expect if
+you (re-)ran that arm. This plot helps in anticipating the outcomes and performance of
+arms based on the model's predictions. Note, flat predictions across arms indicate that
+the model predicts that there is no effect, meaning if you were to re-run the
+experiment, the delta you would see would be small and fall within the confidence
+interval indicated in the plot.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/87375b4c-c9c1-489c-b7d3-808c4c81fdd6.json')} />
+
+
+**Observed Arm Effects on hartmann6**
+
+Observed effects on hartmann6. This plot visualizes the effects from previously-run arms
+on a specific metric, providing insights into their performance. This plot allows one to
+compare and contrast the effectiveness of different arms, highlighting which
+configurations have yielded the most favorable outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/101be3d0-1b5b-4823-98f1-519d6982b5c3.json')} />
+
+
+**Utility Progression**
+
+Shows the best hartmann6 value achieved so far across completed trials (objective is to
+minimize). The x-axis shows trial index. Only completed or early-stopped trials with
+complete metric data are included, so there may be gaps if some trials failed, were
+abandoned, or have incomplete data. The y-axis shows cumulative best utility. Only
+improvements are plotted, so flat segments indicate trials that didn't surpass the
+previous best. Infeasible trials (violating outcome constraints) don't contribute to the
+improvements.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/d3be6779-c5d1-4854-88d2-1c2e17c59abe.json')} />
+
+
+**hartmann6 by progression**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/68055c81-35bd-4656-9a23-abe9cc30e14c.json')} />
+
+
+**hartmann6 by wallclock time**
+
+The progression plot tracks the evolution of each metric over the course of the
+experiment. This visualization is typically used to monitor the improvement of metrics
+over Trial iterations, but can also be useful in informing decisions about early
+stopping for Trials.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/1dd69656-75fa-4100-a570-c987ec5dda39.json')} />
+
+
+**Best Trial for Experiment**
+
+Displays the trial with the best objective value based on raw observations. This
+reflects actual measured performance during execution. This trial achieved the optimal
+objective value and represents the recommended configuration for your optimization goal.
+Only considering COMPLETED trials.
+
+
+
+
+|    |   trial_index |   arm_name | trial_status   | generation_node   |   hartmann6 |       x1 |       x2 |       x3 |       x4 |       x5 |       x6 |
+|---:|--------------:|-----------:|:---------------|:------------------|------------:|---------:|---------:|---------:|---------:|---------:|---------:|
+|  0 |            25 |       25_0 | COMPLETED      | MBM               |    -2.96881 | 0.048019 | 0.144439 | 0.439718 | 0.282299 | 0.284449 | 0.631042 |
+
+
+**Summary for hartmann6_experiment**
+
+High-level summary of the `Trial`-s in this `Experiment`
+
+
+
+
+|    |   trial_index |   arm_name | trial_status   | generation_node     |   hartmann6 |       x1 |       x2 |       x3 |       x4 |       x5 |       x6 |
+|---:|--------------:|-----------:|:---------------|:--------------------|------------:|---------:|---------:|---------:|---------:|---------:|---------:|
+|  0 |             0 |        0_0 | COMPLETED      | CenterOfSearchSpace |   -0.505315 | 0.5      | 0.5      | 0.5      | 0.5      | 0.5      | 0.5      |
+|  1 |             1 |        1_0 | COMPLETED      | Sobol               |   -0.006356 | 0.005448 | 0.061144 | 0.306759 | 0.860393 | 0.860038 | 0.994998 |
+|  2 |             2 |        2_0 | COMPLETED      | Sobol               |   -0.06065  | 0.685684 | 0.967474 | 0.917159 | 0.153953 | 0.229549 | 0.467319 |
+|  3 |             3 |        3_0 | COMPLETED      | Sobol               |   -0.005191 | 0.965568 | 0.274831 | 0.004136 | 0.629419 | 0.301732 | 0.005507 |
+|  4 |             4 |        4_0 | COMPLETED      | Sobol               |   -0.236966 | 0.350625 | 0.743409 | 0.645542 | 0.351719 | 0.671242 | 0.533005 |
+|  5 |             5 |        5_0 | COMPLETED      | MBM                 |   -0.634511 | 0.593547 | 0.361122 | 0.644545 | 0.545037 | 0.286243 | 0.483341 |
+|  6 |             6 |        6_0 | COMPLETED      | MBM                 |   -0.37003  | 0.576872 | 0.156254 | 0.586297 | 0.67172  | 0.267638 | 0.499694 |
+|  7 |             7 |        7_0 | COMPLETED      | MBM                 |   -0.073153 | 1        | 0.252793 | 0.672825 | 0.412169 | 0        | 0.492168 |
+|  8 |             8 |        8_0 | COMPLETED      | MBM                 |   -0.067598 | 0.385189 | 0.343462 | 1        | 0.724963 | 0.02817  | 0.432989 |
+|  9 |             9 |        9_0 | COMPLETED      | MBM                 |   -0.964692 | 0.615244 | 0.232324 | 0.750925 | 0.494801 | 0.31997  | 0.591102 |
+| 10 |            10 |       10_0 | COMPLETED      | MBM                 |   -0.280104 | 0.624535 | 0.616184 | 0.609043 | 0.528617 | 0.139931 | 0.424721 |
+| 11 |            11 |       11_0 | COMPLETED      | MBM                 |   -0.280578 | 0.607528 | 0.253775 | 0.751732 | 0.509294 | 0.389182 | 0.283323 |
+| 12 |            12 |       12_0 | COMPLETED      | MBM                 |   -0.932844 | 0.586246 | 0.14729  | 0.86694  | 0.465628 | 0.374049 | 0.628024 |
+| 13 |            13 |       13_0 | COMPLETED      | MBM                 |   -1.09623  | 0.63892  | 0.196305 | 0.553928 | 0.479528 | 0.386651 | 0.657464 |
+| 14 |            14 |       14_0 | COMPLETED      | MBM                 |   -0.214066 | 0.637081 | 0.258224 | 1        | 0.499746 | 0.551645 | 0.636393 |
+| 15 |            15 |       15_0 | COMPLETED      | MBM                 |   -1.35979  | 0.635377 | 0.097907 | 0.469141 | 0.445124 | 0.333811 | 0.737296 |
+| 16 |            16 |       16_0 | COMPLETED      | MBM                 |   -0.382242 | 1        | 0.209082 | 0.510007 | 0.453017 | 0.344453 | 0.722618 |
+| 17 |            17 |       17_0 | COMPLETED      | MBM                 |   -2.05086  | 0.300931 | 0.265174 | 0.471657 | 0.462806 | 0.337321 | 0.759273 |
+| 18 |            18 |       18_0 | COMPLETED      | MBM                 |   -2.09869  | 0.194966 | 0.214028 | 0.392425 | 0.448116 | 0.291386 | 0.800451 |
+| 19 |            19 |       19_0 | COMPLETED      | MBM                 |   -0.965841 | 0.248654 | 0.580047 | 0.462499 | 0.473613 | 0.305931 | 0.840787 |
+| 20 |            20 |       20_0 | COMPLETED      | MBM                 |   -2.33189  | 0.163887 | 0        | 0.332902 | 0.418636 | 0.311251 | 0.738285 |
+| 21 |            21 |       21_0 | COMPLETED      | MBM                 |   -2.44928  | 0.254117 | 0.04888  | 0.419723 | 0.394992 | 0.221392 | 0.692442 |
+| 22 |            22 |       22_0 | COMPLETED      | MBM                 |   -1.74342  | 0.234433 | 0        | 0.406604 | 0.43481  | 0.370785 | 0.842658 |
+| 23 |            23 |       23_0 | COMPLETED      | MBM                 |   -2.55372  | 0.228567 | 0.076945 | 0.249852 | 0.36594  | 0.380466 | 0.657436 |
+| 24 |            24 |       24_0 | COMPLETED      | MBM                 |   -2.54009  | 0.132778 | 0.149021 | 0.181423 | 0.328755 | 0.237215 | 0.638674 |
+| 25 |            25 |       25_0 | COMPLETED      | MBM                 |   -2.96881  | 0.048019 | 0.144439 | 0.439718 | 0.282299 | 0.284449 | 0.631042 |
+| 26 |            26 |       26_0 | COMPLETED      | MBM                 |   -1.87873  | 0.165386 | 0.128553 | 0        | 0.388783 | 0.215592 | 0.636154 |
+| 27 |            27 |       27_0 | COMPLETED      | MBM                 |   -2.73151  | 0.079839 | 0.124598 | 0.439955 | 0.172057 | 0.364951 | 0.659059 |
+| 28 |            28 |       28_0 | COMPLETED      | MBM                 |   -2.43797  | 0        | 0.098455 | 0.449981 | 0.287156 | 0.398698 | 0.594512 |
+| 29 |            29 |       29_0 | COMPLETED      | MBM                 |   -2.59992  | 0.123568 | 0.207393 | 0.515497 | 0.165523 | 0.226787 | 0.665648 |
+
+
+**Sensitivity Analysis for hartmann6**
+
+Understand how each parameter affects hartmann6 according to a second-order sensitivity
+analysis.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/e2dd9969-b0fe-4126-8d12-1ed04b4f0dcc.json')} />
+
+
+**hartmann6 vs. x4**
+
+The slice plot provides a one-dimensional view of predicted outcomes for hartmann6 as a
+function of a single parameter, while keeping all other parameters fixed at their best
+trial value (Arm 25_0). This visualization helps in understanding the sensitivity and
+impact of changes in the selected parameter on the predicted metric outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/2a5dac27-ffd5-409e-bfd8-090a8518fbc6.json')} />
+
+
+**hartmann6 vs. x2**
+
+The slice plot provides a one-dimensional view of predicted outcomes for hartmann6 as a
+function of a single parameter, while keeping all other parameters fixed at their best
+trial value (Arm 25_0). This visualization helps in understanding the sensitivity and
+impact of changes in the selected parameter on the predicted metric outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/2e443bee-ce55-457f-9b20-2407672a6d68.json')} />
+
+
+**hartmann6 vs. x1**
+
+The slice plot provides a one-dimensional view of predicted outcomes for hartmann6 as a
+function of a single parameter, while keeping all other parameters fixed at their best
+trial value (Arm 25_0). This visualization helps in understanding the sensitivity and
+impact of changes in the selected parameter on the predicted metric outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/ca32d814-31da-4e58-8531-21e8b88a1a28.json')} />
+
+
+**Cross Validation for hartmann6 (R^2 = 0.96)**
+
+The cross-validation plot displays the model fit for each metric in the experiment. It
+employs a leave-one-out approach, where the model is trained on all data except one
+sample, which is used for validation. The plot shows the predicted outcome for the
+validation set on the y-axis against its actual value on the x-axis. Points that align
+closely with the dotted diagonal line indicate a strong model fit, signifying accurate
+predictions. Additionally, the plot includes 95% confidence intervals that provide
+insight into the noise in observations and the uncertainty in model predictions. A
+horizontal, flat line of predictions indicates that the model has not picked up on
+sufficient signal in the data, and instead is just predicting the mean.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/79bb56de-d39f-4b04-b5a1-0b0ac92f3e5e.json')} />
+
+
+**Summary of model fits**
+
+R<sup>2</sup> (coefficient of determination) measures how well the model predicts each
+metric. Higher values indicate better model fit. Metrics with R<sup>2</sup> >= 0.1 are
+highlighted in green.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/11250dd9-3e7d-4390-8957-4f78110d4a8b.json')} />
+
+
+**Generation Strategy Graph**
+
+GenerationStrategy: Center+Sobol+MBM:fast
+
+Visualize the structure of a GenerationStrategy as a directed graph. Each node
+represents a GenerationNode in the strategy, and edges represent transitions between
+nodes based on TransitionCriterion. Edge labels show the criterion class names that
+trigger the transition.
+
+
+
+
+|    | node_name           | generators   | transitions                        | is_current   |
+|---:|:--------------------|:-------------|:-----------------------------------|:-------------|
+|  0 | CenterOfSearchSpace | nan          | -> Sobol: AutoTransitionAfterGen   | False        |
+|  1 | Sobol               | Sobol        | -> MBM: MinTrials(5), MinTrials(2) | False        |
+|  2 | MBM                 | BoTorch      | nan                                | True         |
+
+
+**Baseline Improvement Healthcheck**
+
+All 1 objective(s) improved over baseline.
+
+**Metric `hartmann6` improved -487.52%** from `-0.51` in arm `'0_0'` to `-2.97` in arm
+`'25_0'`.
+
+**Note:** Using the first trial's first arm ('0_0') as the baseline since no explicit
+baseline was provided.
+
+
+
+
+|    | Metric    | Status   | Details                                           |
+|---:|:----------|:---------|:--------------------------------------------------|
+|  0 | hartmann6 | Improved | **Metric `hartmann6` improved -487.52%** from ... |
+
+## Conclusion
+
+This tutorial demonstrates how to use Ax's `Client` for closed-loop optimization using
+the Hartmann6 function as an example. This style of optimization is useful in scenarios
+where trials are evaluated on some external system or when experimenters wish to take
+advantage of parallel evaluation, trial failure handling, or simply to manage
+long-running optimization tasks without human intervention. You can define your own
+Runner and Metric classes to communicate with whatever external systems you wish to
+interface with, and control optimization using the `OrchestrationConfig`.
+

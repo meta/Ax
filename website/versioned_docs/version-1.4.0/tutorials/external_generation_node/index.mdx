@@ -1,0 +1,553 @@
+---
+"title": "Using external methods for candidate generation in Ax"
+"sidebar_label": "Using external methods for candidate generation in Ax"
+---
+
+import LinkButtons from "@site/src/components/LinkButtons.jsx";
+import CellOutput from "@site/src/components/CellOutput.jsx";
+import {PlotlyFigure} from "@site/src/components/Plotting.jsx";
+
+<LinkButtons
+  githubUrl="https://github.com/facebook/ax/blob/main/tutorials/external_generation_node/external_generation_node.ipynb"
+  colabUrl="https://colab.research.google.com/github/facebook/ax/blob/main/tutorials/external_generation_node/external_generation_node.ipynb"
+/>
+
+# Using external methods for candidate generation in Ax
+
+Out of the box, Ax offers many options for candidate generation, most of which utilize
+Bayesian optimization algorithms built using [BoTorch](https://botorch.org/). Users can
+allow Ax to select which methods from BoTorch will be used for optimization
+automatically (optionally guiding the choice by calling
+[`configure_generation_strategy`](../../recipes/influence-gs-choice)) and can also
+direct Ax to use specific BoTorch components directly via the
+[Modular Botorch framework](../modular_botorch/index.mdx). Users that want to leverage
+Ax for experiment state management and orchestration via the `Client` and other features
+(e.g., early stopping, analyses, storage), while relying on other methods not
+implemented in BoTorch for candidate generation can implement their own
+`ExternalGenerationNode`.
+
+A `GenerationNode` is a building block of a `GenerationStrategy`. They can be combined
+together utilize different methods for generating candidates at different stages of an
+experiment. `ExternalGenerationNode` exposes a lightweight interface to allow the users
+to easily integrate their methods into Ax, and use them as standalone or with other
+`GenerationNode`s in a `GenerationStrategy`.
+
+In this tutorial, we will implement a simple generation node using
+`RandomForestRegressor` from sklearn, and combine it with Sobol (for initialization) to
+optimize the Hartmann6 problem.
+
+NOTE: This generation node using `RandomForestRegressor` is a naive implementation and
+for demonstration purposes only; it is not representative of how more sophisticated
+random forest Bayesian optimization algorithms perform. We do not recommend using this
+strategy as it typically does not perform well compared to Ax's default algorithms due
+to its overly greedy behavior.
+
+```python
+import time
+from typing import Any
+
+import numpy as np
+
+from ax.adapter.registry import Generators
+from ax.api.client import Client
+from ax.api.configs import RangeParameterConfig
+from ax.analysis.plotly.arm_effects import ArmEffectsPlot
+from ax.analysis.summary import Summary
+from ax.core.base_trial import TrialStatus
+from ax.core.data import Data
+from ax.core.experiment import Experiment
+from ax.core.parameter import RangeParameter
+from ax.core.types import TParameterization
+from ax.generation_strategy.external_generation_node import ExternalGenerationNode
+from ax.generation_strategy.generation_node import GenerationNode
+from ax.generation_strategy.generation_strategy import GenerationStrategy
+from ax.generation_strategy.generator_spec import GeneratorSpec
+from ax.generation_strategy.transition_criterion import MaxTrialsAwaitingData, MinTrials
+
+from sklearn.ensemble import RandomForestRegressor
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:22:53] ax.storage.sqa_store.with_db_settings_base: Ax SQL storage initialized with SQLAlchemy 1.4.17`
+}
+</CellOutput>
+
+```python
+class RandomForestGenerationNode(ExternalGenerationNode):
+    """A generation node that uses the RandomForestRegressor
+    from sklearn to predict candidate performance and picks the
+    next point as the random sample that has the best prediction.
+
+    To leverage external methods for candidate generation, the user must
+    create a subclass that implements ``update_generator_state`` and
+    ``get_next_candidate`` methods. This can then be provided
+    as a node into a ``GenerationStrategy``, either as standalone or as
+    part of a larger generation strategy with other generation nodes,
+    e.g., with a Sobol node for initialization.
+    """
+
+    def __init__(self, num_samples: int, regressor_options: dict[str, Any]) -> None:
+        """Initialize the generation node.
+
+        Args:
+            regressor_options: Options to pass to the random forest regressor.
+            num_samples: Number of random samples from the search space
+                used during candidate generation. The sample with the best
+                prediction is recommended as the next candidate.
+        """
+        t_init_start = time.monotonic()
+        super().__init__(name="RandomForest")
+        self.num_samples: int = num_samples
+        self.regressor: RandomForestRegressor = RandomForestRegressor(
+            **regressor_options
+        )
+        # We will set these later when updating the state.
+        # Alternatively, we could have required experiment as an input
+        # and extracted them here.
+        self.parameters: list[RangeParameter] | None = None
+        self.minimize: bool | None = None
+        # Recording time spent in initializing the generator. This is
+        # used to compute the time spent in candidate generation.
+        self.fit_time_since_gen: float = time.monotonic() - t_init_start
+
+    def update_generator_state(self, experiment: Experiment, data: Data) -> None:
+        """A method used to update the state of the generator. This includes any
+        models, predictors or any other custom state used by the generation node.
+        This method will be called with the up-to-date experiment and data before
+        ``get_next_candidate`` is called to generate the next trial(s). Note
+        that ``get_next_candidate`` may be called multiple times (to generate
+        multiple candidates) after a call to  ``update_generator_state``.
+
+        For this example, we will train the regressor using the latest data from
+        the experiment.
+
+        Args:
+            experiment: The ``Experiment`` object representing the current state of the
+                experiment. The key properties includes ``trials``, ``search_space``,
+                and ``optimization_config``. The data is provided as a separate arg.
+            data: The data / metrics collected on the experiment so far.
+        """
+        search_space = experiment.search_space
+        parameter_names = list(search_space.parameters.keys())
+        metric_names = experiment.optimization_config.metric_names
+        if any(
+            not isinstance(p, RangeParameter) for p in search_space.parameters.values()
+        ):
+            raise NotImplementedError(
+                "This example only supports RangeParameters in the search space."
+            )
+        if search_space.parameter_constraints:
+            raise NotImplementedError(
+                "This example does not support parameter constraints."
+            )
+        if len(metric_names) != 1:
+            raise NotImplementedError(
+                "This example only supports single-objective optimization."
+            )
+        # Get the data for the completed trials.
+        num_completed_trials = len(experiment.trials_by_status[TrialStatus.COMPLETED])
+        x = np.zeros([num_completed_trials, len(parameter_names)])
+        y = np.zeros([num_completed_trials, 1])
+        for t_idx, trial in experiment.trials.items():
+            if trial.status == "COMPLETED":
+                trial_parameters = trial.arm.parameters
+                x[t_idx, :] = np.array([trial_parameters[p] for p in parameter_names])
+                trial_df = data.df[data.df["trial_index"] == t_idx]
+                y[t_idx, 0] = trial_df[trial_df["metric_name"] == metric_names[0]][
+                    "mean"
+                ].item()
+
+        # Train the regressor.
+        self.regressor.fit(x, y)
+        # Update the attributes not set in __init__.
+        self.parameters = search_space.parameters
+        self.minimize = experiment.optimization_config.objective.minimize
+
+    def get_next_candidate(
+        self, pending_parameters: list[TParameterization]
+    ) -> TParameterization:
+        """Get the parameters for the next candidate configuration to evaluate.
+
+        We will draw ``self.num_samples`` random samples from the search space
+        and predict the objective value for each sample. We will then return
+        the sample with the best predicted value.
+
+        Args:
+            pending_parameters: A list of parameters of the candidates pending
+                evaluation. This is often used to avoid generating duplicate candidates.
+                We ignore this here for simplicity.
+
+        Returns:
+            A dictionary mapping parameter names to parameter values for the next
+            candidate suggested by the method.
+        """
+        bounds = np.array([[p.lower, p.upper] for p in self.parameters.values()])
+        unit_samples = np.random.random_sample([self.num_samples, len(bounds)])
+        samples = bounds[:, 0] + (bounds[:, 1] - bounds[:, 0]) * unit_samples
+        # Predict the objective value for each sample.
+        y_pred = self.regressor.predict(samples)
+        # Find the best sample.
+        best_idx = np.argmin(y_pred) if self.minimize else np.argmax(y_pred)
+        best_sample = samples[best_idx, :]
+        # Convert the sample to a parameterization.
+        candidate = {
+            p_name: best_sample[i].item()
+            for i, p_name in enumerate(self.parameters.keys())
+        }
+        return candidate
+```
+
+## Construct the GenerationStrategy
+
+We will use Sobol for the first 25 trials and defer to random forest for the rest.
+
+```python
+generation_strategy = GenerationStrategy(
+    name="Sobol+RandomForest",
+    nodes=[
+        GenerationNode(
+            name="Sobol",
+            generator_specs=[GeneratorSpec(Generators.SOBOL)],
+            transition_criteria=[
+                MinTrials(
+                    # This specifies the maximum number of trials to generate from this node,
+                    # and the next node in the strategy.
+                    threshold=25,
+                    transition_to="RandomForest",
+                )
+            ],
+            pausing_criteria=[
+                MaxTrialsAwaitingData(
+                    # Block generation once we have 25 trials with data.
+                    threshold=25,
+                    not_in_statuses=[TrialStatus.FAILED, TrialStatus.ABANDONED],
+                )
+            ],
+        ),
+        RandomForestGenerationNode(num_samples=128, regressor_options={}),
+    ],
+)
+```
+
+## Run a simple experiment using the `Client`
+
+More details on how to use the `Client` can be found in the following
+[tutorial](../getting_started/index.mdx).
+
+```python
+# Define the Hartmann6 function which we will minimize.
+def hartmann6(x1, x2, x3, x4, x5, x6):
+    alpha = np.array([1.0, 1.2, 3.0, 3.2])
+    A = np.array(
+        [
+            [10, 3, 17, 3.5, 1.7, 8],
+            [0.05, 10, 17, 0.1, 8, 14],
+            [3, 3.5, 1.7, 10, 17, 8],
+            [17, 8, 0.05, 10, 0.1, 14],
+        ]
+    )
+    P = 10**-4 * np.array(
+        [
+            [1312, 1696, 5569, 124, 8283, 5886],
+            [2329, 4135, 8307, 3736, 1004, 9991],
+            [2348, 1451, 3522, 2883, 3047, 6650],
+            [4047, 8828, 8732, 5743, 1091, 381],
+        ]
+    )
+
+    outer = 0.0
+    for i in range(4):
+        inner = 0.0
+        for j, x in enumerate([x1, x2, x3, x4, x5, x6]):
+            inner += A[i, j] * (x - P[i, j]) ** 2
+        outer += alpha[i] * np.exp(-inner)
+    return -outer
+```
+
+Configure the experiment and set is GenerationStrategy to be our Sobol+RandomForest
+strategy defined previously.
+
+```python
+client = Client()
+
+client.configure_experiment(
+    parameters=[
+        RangeParameterConfig(name=f"x{i}", parameter_type="float", bounds=(0, 1))
+        for i in range(1, 7)
+    ]
+)
+client.configure_optimization(objective="-1 * hartmann6")
+
+client.set_generation_strategy(generation_strategy=generation_strategy)
+```
+
+Run the optimization loop as you would conduct any other Ax experiment. Under the hood
+Ax will dispatch to your custom `ExternalGenerationNode` when generating new candidate
+trials.
+
+```python
+for _ in range(50):  # Run 50 rounds of trials (25 Sobol points, 25 with the RandomForest node)
+    trials = client.get_next_trials(max_trials=1)
+
+    for trial_index, parameters in trials.items():
+        x1 = parameters["x1"]
+        x2 = parameters["x2"]
+        x3 = parameters["x3"]
+        x4 = parameters["x4"]
+        x5 = parameters["x5"]
+        x6 = parameters["x6"]
+
+        # Set raw_data as a dictionary with metric names as keys and results as values
+        raw_data = {"hartmann6": hartmann6(x1, x2, x3, x4, x5, x6)}
+
+        # Complete the trial with the result
+        client.complete_trial(trial_index=trial_index, raw_data=raw_data)
+```
+
+<CellOutput>
+{
+`[INFO 12-23 23:22:53] ax.api.client: Generated new trial 0 with parameters {'x1': 0.422426, 'x2': 0.361396, 'x3': 0.090142, 'x4': 0.289772, 'x5': 0.885791, 'x6': 0.637783} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 0 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 1 with parameters {'x1': 0.789015, 'x2': 0.719958, 'x3': 0.853382, 'x4': 0.550363, 'x5': 0.033494, 'x6': 0.033862} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 1 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 2 with parameters {'x1': 0.516939, 'x2': 0.062018, 'x3': 0.452793, 'x4': 0.214784, 'x5': 0.493552, 'x6': 0.295367} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 2 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 3 with parameters {'x1': 0.131086, 'x2': 0.918627, 'x3': 0.744368, 'x4': 0.938339, 'x5': 0.578266, 'x6': 0.876766} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 3 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 4 with parameters {'x1': 0.074373, 'x2': 0.216471, 'x3': 0.966166, 'x4': 0.848802, 'x5': 0.664807, 'x6': 0.587205} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 4 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 5 with parameters {'x1': 0.714155, 'x2': 0.826689, 'x3': 0.227326, 'x4': 0.123076, 'x5': 0.251479, 'x6': 0.241173} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 5 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 6 with parameters {'x1': 0.982301, 'x2': 0.390849, 'x3': 0.576896, 'x4': 0.646872, 'x5': 0.213539, 'x6': 0.494316} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 6 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 7 with parameters {'x1': 0.369642, 'x2': 0.50302, 'x3': 0.370298, 'x4': 0.387994, 'x5': 0.863199, 'x6': 0.833574} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 7 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 8 with parameters {'x1': 0.284911, 'x2': 0.092048, 'x3': 0.52015, 'x4': 0.013867, 'x5': 0.069974, 'x6': 0.961635} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 8 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 9 with parameters {'x1': 0.926623, 'x2': 0.950611, 'x3': 0.282413, 'x4': 0.770602, 'x5': 0.983306, 'x6': 0.366259} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 9 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 10 with parameters {'x1': 0.62741, 'x2': 0.269355, 'x3': 0.882099, 'x4': 0.497538, 'x5': 0.552545, 'x6': 0.120928} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 10 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 11 with parameters {'x1': 0.020586, 'x2': 0.625964, 'x3': 0.174651, 'x4': 0.724918, 'x5': 0.402889, 'x6': 0.707455} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 11 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 12 with parameters {'x1': 0.217803, 'x2': 0.486308, 'x3': 0.396204, 'x4': 0.566066, 'x5': 0.348056, 'x6': 0.76262} using GenerationNode Sobol.
+[INFO 12-23 23:22:53] ax.api.client: Trial 12 marked COMPLETED.
+[INFO 12-23 23:22:53] ax.api.client: Generated new trial 13 with parameters {'x1': 0.570696, 'x2': 0.596526, 'x3': 0.656388, 'x4': 0.336477, 'x5': 0.700349, 'x6': 0.409508} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 13 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 14 with parameters {'x1': 0.873839, 'x2': 0.184002, 'x3': 0.006172, 'x4': 0.922789, 'x5': 0.771492, 'x6': 0.171441} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 14 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 15 with parameters {'x1': 0.478198, 'x2': 0.796173, 'x3': 0.80055, 'x4': 0.167743, 'x5': 0.186773, 'x6': 0.500199} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 15 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 16 with parameters {'x1': 0.456187, 'x2': 0.127798, 'x3': 0.268224, 'x4': 0.673855, 'x5': 0.624634, 'x6': 0.381234} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 16 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 17 with parameters {'x1': 0.816657, 'x2': 0.767519, 'x3': 0.538314, 'x4': 0.41521, 'x5': 0.459841, 'x6': 0.790864} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 17 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 18 with parameters {'x1': 0.612224, 'x2': 0.452445, 'x3': 0.126275, 'x4': 0.813776, 'x5': 0.013463, 'x6': 0.536134} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 18 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 19 with parameters {'x1': 0.224157, 'x2': 0.590213, 'x3': 0.926622, 'x4': 0.088276, 'x5': 0.910682, 'x6': 0.135476} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 19 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 20 with parameters {'x1': 0.046489, 'x2': 0.294337, 'x3': 0.644278, 'x4': 0.249583, 'x5': 0.840269, 'x6': 0.330294} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 20 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 21 with parameters {'x1': 0.680639, 'x2': 0.685836, 'x3': 0.412289, 'x4': 0.973364, 'x5': 0.239437, 'x6': 0.99757} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 21 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 22 with parameters {'x1': 0.888987, 'x2': 0.09469, 'x3': 0.750346, 'x4': 0.262556, 'x5': 0.294947, 'x6': 0.735699} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 22 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 23 with parameters {'x1': 0.274604, 'x2': 0.988142, 'x3': 0.052522, 'x4': 0.52338, 'x5': 0.632104, 'x6': 0.092654} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 23 marked COMPLETED.
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 24 with parameters {'x1': 0.312551, 'x2': 0.420463, 'x3': 0.838155, 'x4': 0.895073, 'x5': 0.42485, 'x6': 0.206795} using GenerationNode Sobol.
+[INFO 12-23 23:22:54] ax.api.client: Trial 24 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 25 with parameters {'x1': 0.53861, 'x2': 0.252781, 'x3': 0.117571, 'x4': 0.047395, 'x5': 0.00274, 'x6': 0.042283} using GenerationNode RandomForest.
+[INFO 12-23 23:22:54] ax.api.client: Trial 25 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 26 with parameters {'x1': 0.137699, 'x2': 0.886641, 'x3': 0.077433, 'x4': 0.387746, 'x5': 0.056478, 'x6': 0.025095} using GenerationNode RandomForest.
+[INFO 12-23 23:22:54] ax.api.client: Trial 26 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 27 with parameters {'x1': 0.840578, 'x2': 0.875285, 'x3': 0.84321, 'x4': 0.784915, 'x5': 0.530876, 'x6': 0.446794} using GenerationNode RandomForest.
+[INFO 12-23 23:22:54] ax.api.client: Trial 27 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:54] ax.api.client: Generated new trial 28 with parameters {'x1': 0.455134, 'x2': 0.025221, 'x3': 0.84787, 'x4': 0.108807, 'x5': 0.986973, 'x6': 0.580929} using GenerationNode RandomForest.
+[INFO 12-23 23:22:54] ax.api.client: Trial 28 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 29 with parameters {'x1': 0.58762, 'x2': 0.202559, 'x3': 0.458394, 'x4': 0.251644, 'x5': 0.896197, 'x6': 0.243583} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 29 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 30 with parameters {'x1': 0.937216, 'x2': 0.86589, 'x3': 0.878264, 'x4': 0.467623, 'x5': 0.909314, 'x6': 0.368637} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 30 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 31 with parameters {'x1': 0.999583, 'x2': 0.320892, 'x3': 0.419573, 'x4': 0.96782, 'x5': 0.202116, 'x6': 0.759772} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 31 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 32 with parameters {'x1': 0.253474, 'x2': 0.800153, 'x3': 0.685488, 'x4': 0.422388, 'x5': 0.942203, 'x6': 0.14925} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 32 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 33 with parameters {'x1': 0.313254, 'x2': 0.089213, 'x3': 0.843818, 'x4': 0.544193, 'x5': 0.844979, 'x6': 0.966142} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 33 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 34 with parameters {'x1': 0.836786, 'x2': 0.798192, 'x3': 0.472226, 'x4': 0.080978, 'x5': 0.12137, 'x6': 0.385313} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 34 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 35 with parameters {'x1': 0.948646, 'x2': 0.86389, 'x3': 0.400502, 'x4': 0.500541, 'x5': 0.470446, 'x6': 0.854783} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 35 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:55] ax.api.client: Generated new trial 36 with parameters {'x1': 0.756124, 'x2': 0.775865, 'x3': 0.556509, 'x4': 0.913351, 'x5': 0.195825, 'x6': 0.551339} using GenerationNode RandomForest.
+[INFO 12-23 23:22:55] ax.api.client: Trial 36 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 37 with parameters {'x1': 0.871893, 'x2': 0.705517, 'x3': 0.412586, 'x4': 0.399722, 'x5': 0.763266, 'x6': 0.507532} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 37 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 38 with parameters {'x1': 0.447637, 'x2': 0.716131, 'x3': 0.489504, 'x4': 0.384429, 'x5': 0.402652, 'x6': 0.880528} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 38 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 39 with parameters {'x1': 0.399313, 'x2': 0.306274, 'x3': 0.425248, 'x4': 0.568748, 'x5': 0.780619, 'x6': 0.293633} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 39 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 40 with parameters {'x1': 0.743735, 'x2': 0.620103, 'x3': 0.033108, 'x4': 0.952675, 'x5': 0.607136, 'x6': 0.208161} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 40 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 41 with parameters {'x1': 0.418955, 'x2': 0.37557, 'x3': 0.10963, 'x4': 0.918376, 'x5': 0.048997, 'x6': 0.5166} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 41 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 42 with parameters {'x1': 0.567161, 'x2': 0.419633, 'x3': 0.399538, 'x4': 0.050903, 'x5': 0.286317, 'x6': 0.232771} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 42 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 43 with parameters {'x1': 0.840321, 'x2': 0.169761, 'x3': 0.682134, 'x4': 0.220589, 'x5': 0.296699, 'x6': 0.944455} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 43 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:56] ax.api.client: Generated new trial 44 with parameters {'x1': 0.300858, 'x2': 0.249169, 'x3': 0.16604, 'x4': 0.258878, 'x5': 0.426694, 'x6': 0.571265} using GenerationNode RandomForest.
+[INFO 12-23 23:22:56] ax.api.client: Trial 44 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:57] ax.api.client: Generated new trial 45 with parameters {'x1': 0.493196, 'x2': 0.237993, 'x3': 0.741404, 'x4': 0.790811, 'x5': 0.012664, 'x6': 0.931315} using GenerationNode RandomForest.
+[INFO 12-23 23:22:57] ax.api.client: Trial 45 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:57] ax.api.client: Generated new trial 46 with parameters {'x1': 0.330878, 'x2': 0.975651, 'x3': 0.732078, 'x4': 0.768907, 'x5': 0.913258, 'x6': 0.31224} using GenerationNode RandomForest.
+[INFO 12-23 23:22:57] ax.api.client: Trial 46 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:57] ax.api.client: Generated new trial 47 with parameters {'x1': 0.908298, 'x2': 0.183469, 'x3': 0.779466, 'x4': 0.165396, 'x5': 0.896557, 'x6': 0.295005} using GenerationNode RandomForest.
+[INFO 12-23 23:22:57] ax.api.client: Trial 47 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:57] ax.api.client: Generated new trial 48 with parameters {'x1': 0.037127, 'x2': 0.807078, 'x3': 0.408611, 'x4': 0.768171, 'x5': 0.925624, 'x6': 0.373266} using GenerationNode RandomForest.
+[INFO 12-23 23:22:57] ax.api.client: Trial 48 marked COMPLETED.
+/opt/hostedtoolcache/Python/3.14.11/x64/lib/python3.14/site-packages/sklearn/base.py:1403: DataConversionWarning: A column-vector y was passed when a 1d array was expected. Please change the shape of y to (n_samples,), for example using ravel().
+  return fit_method(estimator, *args, **kwargs)
+[INFO 12-23 23:22:57] ax.api.client: Generated new trial 49 with parameters {'x1': 0.019583, 'x2': 0.730202, 'x3': 0.186782, 'x4': 0.389693, 'x5': 0.06541, 'x6': 0.750216} using GenerationNode RandomForest.
+[INFO 12-23 23:22:57] ax.api.client: Trial 49 marked COMPLETED.`
+}
+</CellOutput>
+
+View your results by computing Analyses. Not all Analyses implemented by Ax will be
+compatible with an `ExternalGenerationNode` (specifically those which rely on an Ax
+`Adapter` for their input data) though many which rely solely on raw observation will
+work out of the box.
+
+```python
+client.compute_analyses(
+    analyses=[ArmEffectsPlot(metric_name="hartmann6", use_model_predictions=False), Summary()]
+)
+```
+
+**Observed Arm Effects on hartmann6**
+
+Observed effects on hartmann6. This plot visualizes the effects from previously-run arms
+on a specific metric, providing insights into their performance. This plot allows one to
+compare and contrast the effectiveness of different arms, highlighting which
+configurations have yielded the most favorable outcomes.
+
+
+
+<PlotlyFigure data={require('./assets/plot_data/040ac56d-7cd9-4da1-80d4-b6ff94271480.json')} />
+
+
+**Summary for Experiment**
+
+High-level summary of the `Trial`-s in this `Experiment`
+
+
+
+
+|    |   trial_index |   arm_name | trial_status   | generation_node   |   hartmann6 |       x1 |       x2 |       x3 |       x4 |       x5 |       x6 |
+|---:|--------------:|-----------:|:---------------|:------------------|------------:|---------:|---------:|---------:|---------:|---------:|---------:|
+|  0 |             0 |        0_0 | COMPLETED      | Sobol             |   -0.014509 | 0.422426 | 0.361396 | 0.090142 | 0.289772 | 0.885791 | 0.637783 |
+|  1 |             1 |        1_0 | COMPLETED      | Sobol             |   -0.210263 | 0.789015 | 0.719958 | 0.853382 | 0.550363 | 0.033494 | 0.033862 |
+|  2 |             2 |        2_0 | COMPLETED      | Sobol             |   -0.45918  | 0.516939 | 0.062018 | 0.452793 | 0.214784 | 0.493552 | 0.295367 |
+|  3 |             3 |        3_0 | COMPLETED      | Sobol             |   -0.013567 | 0.131086 | 0.918627 | 0.744368 | 0.938339 | 0.578266 | 0.876766 |
+|  4 |             4 |        4_0 | COMPLETED      | Sobol             |   -0.015461 | 0.074373 | 0.216471 | 0.966166 | 0.848802 | 0.664807 | 0.587205 |
+|  5 |             5 |        5_0 | COMPLETED      | Sobol             |   -0.093899 | 0.714155 | 0.826689 | 0.227326 | 0.123076 | 0.251479 | 0.241173 |
+|  6 |             6 |        6_0 | COMPLETED      | Sobol             |   -0.089243 | 0.982301 | 0.390849 | 0.576896 | 0.646872 | 0.213539 | 0.494316 |
+|  7 |             7 |        7_0 | COMPLETED      | Sobol             |   -0.091391 | 0.369642 | 0.50302  | 0.370298 | 0.387994 | 0.863199 | 0.833574 |
+|  8 |             8 |        8_0 | COMPLETED      | Sobol             |   -0.429815 | 0.284911 | 0.092048 | 0.52015  | 0.013867 | 0.069974 | 0.961635 |
+|  9 |             9 |        9_0 | COMPLETED      | Sobol             |   -0.004131 | 0.926623 | 0.950611 | 0.282413 | 0.770602 | 0.983306 | 0.366259 |
+| 10 |            10 |       10_0 | COMPLETED      | Sobol             |   -0.081521 | 0.62741  | 0.269355 | 0.882099 | 0.497538 | 0.552545 | 0.120928 |
+| 11 |            11 |       11_0 | COMPLETED      | Sobol             |   -0.141844 | 0.020586 | 0.625964 | 0.174651 | 0.724918 | 0.402889 | 0.707455 |
+| 12 |            12 |       12_0 | COMPLETED      | Sobol             |   -0.918095 | 0.217803 | 0.486308 | 0.396204 | 0.566066 | 0.348056 | 0.76262  |
+| 13 |            13 |       13_0 | COMPLETED      | Sobol             |   -0.15591  | 0.570696 | 0.596526 | 0.656388 | 0.336477 | 0.700349 | 0.409508 |
+| 14 |            14 |       14_0 | COMPLETED      | Sobol             |   -0.000371 | 0.873839 | 0.184002 | 0.006172 | 0.922789 | 0.771492 | 0.171441 |
+| 15 |            15 |       15_0 | COMPLETED      | Sobol             |   -0.271089 | 0.478198 | 0.796173 | 0.80055  | 0.167743 | 0.186773 | 0.500199 |
+| 16 |            16 |       16_0 | COMPLETED      | Sobol             |   -0.070595 | 0.456187 | 0.127798 | 0.268224 | 0.673855 | 0.624634 | 0.381234 |
+| 17 |            17 |       17_0 | COMPLETED      | Sobol             |   -0.147804 | 0.816657 | 0.767519 | 0.538314 | 0.41521  | 0.459841 | 0.790864 |
+| 18 |            18 |       18_0 | COMPLETED      | Sobol             |   -0.022938 | 0.612224 | 0.452445 | 0.126275 | 0.813776 | 0.013463 | 0.536134 |
+| 19 |            19 |       19_0 | COMPLETED      | Sobol             |   -0.081725 | 0.224157 | 0.590213 | 0.926622 | 0.088276 | 0.910682 | 0.135476 |
+| 20 |            20 |       20_0 | COMPLETED      | Sobol             |   -0.384518 | 0.046489 | 0.294337 | 0.644278 | 0.249583 | 0.840269 | 0.330294 |
+| 21 |            21 |       21_0 | COMPLETED      | Sobol             |   -0.026009 | 0.680639 | 0.685836 | 0.412289 | 0.973364 | 0.239437 | 0.99757  |
+| 22 |            22 |       22_0 | COMPLETED      | Sobol             |   -0.706448 | 0.888987 | 0.09469  | 0.750346 | 0.262556 | 0.294947 | 0.735699 |
+| 23 |            23 |       23_0 | COMPLETED      | Sobol             |   -1.93249  | 0.274604 | 0.988142 | 0.052522 | 0.52338  | 0.632104 | 0.092654 |
+| 24 |            24 |       24_0 | COMPLETED      | Sobol             |   -0.12703  | 0.312551 | 0.420463 | 0.838155 | 0.895073 | 0.42485  | 0.206795 |
+| 25 |            25 |       25_0 | COMPLETED      | RandomForest      |   -0.016777 | 0.53861  | 0.252781 | 0.117571 | 0.047395 | 0.00274  | 0.042283 |
+| 26 |            26 |       26_0 | COMPLETED      | RandomForest      |   -0.654286 | 0.137699 | 0.886641 | 0.077433 | 0.387746 | 0.056478 | 0.025095 |
+| 27 |            27 |       27_0 | COMPLETED      | RandomForest      |   -0.010655 | 0.840578 | 0.875285 | 0.84321  | 0.784915 | 0.530876 | 0.446794 |
+| 28 |            28 |       28_0 | COMPLETED      | RandomForest      |   -0.072762 | 0.455134 | 0.025221 | 0.84787  | 0.108807 | 0.986973 | 0.580929 |
+| 29 |            29 |       29_0 | COMPLETED      | RandomForest      |   -0.042372 | 0.58762  | 0.202559 | 0.458394 | 0.251644 | 0.896197 | 0.243583 |
+| 30 |            30 |       30_0 | COMPLETED      | RandomForest      |   -0.004739 | 0.937216 | 0.86589  | 0.878264 | 0.467623 | 0.909314 | 0.368637 |
+| 31 |            31 |       31_0 | COMPLETED      | RandomForest      |   -0.027642 | 0.999583 | 0.320892 | 0.419573 | 0.96782  | 0.202116 | 0.759772 |
+| 32 |            32 |       32_0 | COMPLETED      | RandomForest      |   -1.30033  | 0.253474 | 0.800153 | 0.685488 | 0.422388 | 0.942203 | 0.14925  |
+| 33 |            33 |       33_0 | COMPLETED      | RandomForest      |   -0.028896 | 0.313254 | 0.089213 | 0.843818 | 0.544193 | 0.844979 | 0.966142 |
+| 34 |            34 |       34_0 | COMPLETED      | RandomForest      |   -0.046342 | 0.836786 | 0.798192 | 0.472226 | 0.080978 | 0.12137  | 0.385313 |
+| 35 |            35 |       35_0 | COMPLETED      | RandomForest      |   -0.0335   | 0.948646 | 0.86389  | 0.400502 | 0.500541 | 0.470446 | 0.854783 |
+| 36 |            36 |       36_0 | COMPLETED      | RandomForest      |   -0.012406 | 0.756124 | 0.775865 | 0.556509 | 0.913351 | 0.195825 | 0.551339 |
+| 37 |            37 |       37_0 | COMPLETED      | RandomForest      |   -0.008621 | 0.871893 | 0.705517 | 0.412586 | 0.399722 | 0.763266 | 0.507532 |
+| 38 |            38 |       38_0 | COMPLETED      | RandomForest      |   -0.490738 | 0.447637 | 0.716131 | 0.489504 | 0.384429 | 0.402652 | 0.880528 |
+| 39 |            39 |       39_0 | COMPLETED      | RandomForest      |   -0.150654 | 0.399313 | 0.306274 | 0.425248 | 0.568748 | 0.780619 | 0.293633 |
+| 40 |            40 |       40_0 | COMPLETED      | RandomForest      |   -0.039433 | 0.743735 | 0.620103 | 0.033108 | 0.952675 | 0.607136 | 0.208161 |
+| 41 |            41 |       41_0 | COMPLETED      | RandomForest      |   -0.015761 | 0.418955 | 0.37557  | 0.10963  | 0.918376 | 0.048997 | 0.5166   |
+| 42 |            42 |       42_0 | COMPLETED      | RandomForest      |   -0.240844 | 0.567161 | 0.419633 | 0.399538 | 0.050903 | 0.286317 | 0.232771 |
+| 43 |            43 |       43_0 | COMPLETED      | RandomForest      |   -0.738191 | 0.840321 | 0.169761 | 0.682134 | 0.220589 | 0.296699 | 0.944455 |
+| 44 |            44 |       44_0 | COMPLETED      | RandomForest      |   -1.96285  | 0.300858 | 0.249169 | 0.16604  | 0.258878 | 0.426694 | 0.571265 |
+| 45 |            45 |       45_0 | COMPLETED      | RandomForest      |   -0.686868 | 0.493196 | 0.237993 | 0.741404 | 0.790811 | 0.012664 | 0.931315 |
+| 46 |            46 |       46_0 | COMPLETED      | RandomForest      |   -0.6137   | 0.330878 | 0.975651 | 0.732078 | 0.768907 | 0.913258 | 0.31224  |
+| 47 |            47 |       47_0 | COMPLETED      | RandomForest      |   -0.000953 | 0.908298 | 0.183469 | 0.779466 | 0.165396 | 0.896557 | 0.295005 |
+| 48 |            48 |       48_0 | COMPLETED      | RandomForest      |   -0.057692 | 0.037127 | 0.807078 | 0.408611 | 0.768171 | 0.925624 | 0.373266 |
+| 49 |            49 |       49_0 | COMPLETED      | RandomForest      |   -0.248286 | 0.019583 | 0.730202 | 0.186782 | 0.389693 | 0.06541  | 0.750216 |
+
+
+<CellOutput>
+{
+`[<ax.analysis.plotly.plotly_analysis.PlotlyAnalysisCard at 0x7f883c1c1e80>,
+ <ax.core.analysis_card.AnalysisCard at 0x7f883c1c1fd0>]`
+}
+</CellOutput>
+
