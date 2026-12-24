@@ -681,8 +681,13 @@ def percentile_early_stopping_strategy_to_dict(
         "metric_signatures": strategy.metric_signatures,
         "percentile_threshold": strategy.percentile_threshold,
         "min_progression": strategy.min_progression,
+        "max_progression": strategy.max_progression,
         "min_curves": strategy.min_curves,
         "normalize_progressions": strategy.normalize_progressions,
+        "n_best_trials_to_complete": strategy.n_best_trials_to_complete,
+        "interval": strategy.interval,
+        "patience": strategy.patience,
+        "check_safe": strategy.check_safe,
     }
 
 
@@ -695,7 +700,10 @@ def threshold_early_stopping_strategy_to_dict(
         "metric_signatures": strategy.metric_signatures,
         "metric_threshold": strategy.metric_threshold,
         "min_progression": strategy.min_progression,
+        "max_progression": strategy.max_progression,
+        "min_curves": strategy.min_curves,
         "normalize_progressions": strategy.normalize_progressions,
+        "check_safe": strategy.check_safe,
     }
 
 

@@ -6,6 +6,7 @@
 
 
 import dataclasses
+import inspect
 import json
 import math
 import os
@@ -65,6 +66,10 @@ from ax.core.parameter import (
 from ax.core.parameter_constraint import ParameterConstraint
 from ax.core.runner import Runner
 from ax.core.types import ComparisonOp
+from ax.early_stopping.strategies import (
+    PercentileEarlyStoppingStrategy,
+    ThresholdEarlyStoppingStrategy,
+)
 from ax.exceptions.core import AxStorageWarning, UnsupportedError
 from ax.exceptions.storage import JSONDecodeError, JSONEncodeError
 from ax.generation_strategy.center_generation_node import CenterGenerationNode
@@ -2322,6 +2327,57 @@ class JSONStoreTest(TestCase):
                 parameter_json = object_to_json(parameter)
                 self.assertNotIn("backfill_value", parameter_json)
                 self.assertNotIn("default_value", parameter_json)
+
+    def test_early_stopping_strategy_round_trip(self) -> None:
+        """Every early stopping setting must survive a JSON round trip."""
+        # Each setting differs from its default, so a dropped one is noticed.
+        strategies = [
+            PercentileEarlyStoppingStrategy(
+                metric_signatures=["foo"],
+                percentile_threshold=25.0,
+                min_progression=2.0,
+                max_progression=8.0,
+                min_curves=3,
+                normalize_progressions=True,
+                n_best_trials_to_complete=2,
+                interval=1.5,
+                patience=1.0,
+                check_safe=True,
+            ),
+            ThresholdEarlyStoppingStrategy(
+                metric_signatures=["foo"],
+                metric_threshold=0.4,
+                min_progression=2.0,
+                max_progression=8.0,
+                min_curves=3,
+                normalize_progressions=True,
+                check_safe=True,
+            ),
+        ]
+        for strategy in strategies:
+            cls = type(strategy)
+            loaded = object_from_json(json.loads(json.dumps(object_to_json(strategy))))
+            for name, param in inspect.signature(cls).parameters.items():
+                with self.subTest(strategy=cls.__name__, setting=name):
+                    self.assertNotEqual(getattr(strategy, name), param.default)
+                    self.assertEqual(getattr(loaded, name), getattr(strategy, name))
+
+    def test_early_stopping_strategy_backwards_compatibility(self) -> None:
+        """JSON saved before all settings were stored loads with their defaults."""
+        shared = {
+            "metric_signatures": ["foo"],
+            "min_progression": 2.0,
+            "normalize_progressions": True,
+        }
+        percentile = {**shared, "percentile_threshold": 25.0, "min_curves": 3}
+        threshold = {**shared, "metric_threshold": 0.4}
+        for cls, settings in (
+            (PercentileEarlyStoppingStrategy, percentile),
+            (ThresholdEarlyStoppingStrategy, threshold),
+        ):
+            with self.subTest(strategy=cls.__name__):
+                loaded = object_from_json({"__type": cls.__name__, **settings})
+                self.assertEqual(loaded, cls(**settings))
 
     def test_arm_parameter_values_cast_to_parameter_type(self) -> None:
         """Test that arm parameter values are cast to the appropriate type on load."""
