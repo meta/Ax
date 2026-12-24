@@ -630,8 +630,8 @@ def is_row_feasible(
         else:
             return ~name_match_mask | (lower_bound <= float(oc.bound))
 
-    # Keep track of whether arms have mising values (NaNs) or rows.
-    is_na_mask = df["mean"].isna()
+    # A missing tracking metric should not make the arm's feasibility unknown.
+    is_na_mask = df["mean"].isna() & name.isin(optimization_config.metric_names)
 
     # If an arm doesn't have data for all constrained metrics, and the observed
     # constrained metric values are feasible, (in)feasibility cannot be determined
