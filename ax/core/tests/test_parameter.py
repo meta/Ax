@@ -439,6 +439,21 @@ class ChoiceParameterTest(TestCase):
         self.assertTrue(self.param1.validate("bar"))
         self.assertFalse(self.param1.validate("foo"))
 
+        # Values stay sorted if the parameter has .
+        int_param = ChoiceParameter(
+            name="x", parameter_type=ParameterType.INT, values=[1, 2, 3]
+        )
+        self.assertTrue(int_param.sort_values)
+        int_param.add_values([0])
+        self.assertEqual(int_param.values, [0, 1, 2, 3])
+        int_param.set_values([8, 2, 4])
+        self.assertEqual(int_param.values, [2, 4, 8])
+        # The order is preserved with .
+        self.assertFalse(self.param1.sort_values)
+        self.param1.set_values(["foo", "bar"])
+        self.param1.add_values(["baz", "a"])
+        self.assertEqual(self.param1.values, ["foo", "bar", "baz", "a"])
+
     def test_SingleValue(self) -> None:
         with self.assertRaises(UserInputError):
             ChoiceParameter(
