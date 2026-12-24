@@ -982,6 +982,8 @@ class ChoiceParameter(Parameter):
         # A choice parameter with only one value is a FixedParameter.
         if not len(values) > 1:
             raise UserInputError(FIXED_CHOICE_PARAM_ERROR)
+        if self.sort_values:
+            values = cast(list[TParamValue], sorted([none_throws(v) for v in values]))
         self._values = self._cast_values(values)
         return self
 
@@ -993,8 +995,7 @@ class ChoiceParameter(Parameter):
         Args:
             values: Values being added to the allowed list.
         """
-        self._values.extend(self._cast_values(values))
-        return self
+        return self.set_values([*self._values, *values])
 
     def validate(self, value: TParamValue, raises: bool = False) -> bool:
         """Checks that the input is in the list of allowed values.
