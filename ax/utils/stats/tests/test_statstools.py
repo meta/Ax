@@ -9,7 +9,11 @@
 import numpy as np
 import pandas as pd
 from ax.utils.common.testutils import TestCase
-from ax.utils.stats.statstools import inverse_variance_weight, marginal_effects
+from ax.utils.stats.statstools import (
+    inverse_variance_weight,
+    marginal_effects,
+    total_variance,
+)
 
 
 class InverseVarianceWeightingTest(TestCase):
@@ -52,6 +56,18 @@ class InverseVarianceWeightingTest(TestCase):
 
         with self.assertRaises(ValueError):
             inverse_variance_weight(means, variances, conflicting_noiseless="raise")
+
+
+class TotalVarianceTest(TestCase):
+    def test_unequal_sample_sizes(self) -> None:
+        groups = [np.array([0.0, 2.0]), np.array([7.0, 9.0, 11.0, 13.0])]
+        pooled = np.concatenate(groups)
+        result = total_variance(
+            means=np.array([group.mean() for group in groups]),
+            variances=np.array([group.var() / group.size for group in groups]),
+            sample_sizes=np.array([group.size for group in groups]),
+        )
+        self.assertAlmostEqual(result, pooled.var() / pooled.size)
 
 
 class MarginalEffectsTest(TestCase):

@@ -64,10 +64,11 @@ def total_variance(
     variances: npt.NDArray,
     sample_sizes: npt.NDArray,
 ) -> float:
-    """Compute total variance."""
+    """Compute the variance of the pooled mean from group means and their variances."""
     variances = variances * sample_sizes
+    pooled_mean = np.average(means, weights=sample_sizes)
     weighted_variance_of_means = np.average(
-        (means - means.mean()) ** 2, weights=sample_sizes
+        (means - pooled_mean) ** 2, weights=sample_sizes
     )
     weighted_mean_of_variance = np.average(variances, weights=sample_sizes)
     return (weighted_variance_of_means + weighted_mean_of_variance) / sample_sizes.sum()
