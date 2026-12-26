@@ -43,22 +43,14 @@ class TestModelFitStats(TestCase):
         self,
     ) -> None:
         y_obs = np.array([2.0, 2.0, 2.0])
+        self.assertEqual(coefficient_of_determination(y_obs=y_obs, y_pred=y_obs), 1.0)
         self.assertEqual(
-            coefficient_of_determination(y_obs=y_obs, y_pred=y_obs), 1.0
-        )
-        self.assertEqual(
-            coefficient_of_determination(
-                y_obs=y_obs, y_pred=np.array([2.0, 2.0, 3.0])
-            ),
+            coefficient_of_determination(y_obs=y_obs, y_pred=np.array([2.0, 2.0, 3.0])),
             0.0,
         )
         zeros = np.zeros(3)
-        self.assertEqual(
-            coefficient_of_determination(y_obs=zeros, y_pred=zeros), 1.0
-        )
-        self.assertEqual(
-            coefficient_of_determination(y_obs=zeros, y_pred=y_obs), 0.0
-        )
+        self.assertEqual(coefficient_of_determination(y_obs=zeros, y_pred=zeros), 1.0)
+        self.assertEqual(coefficient_of_determination(y_obs=zeros, y_pred=y_obs), 0.0)
 
     def test_kendall_tau_rank_correlation(self) -> None:
         # Create a dummy set of observations and predictions
