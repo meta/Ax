@@ -1777,10 +1777,11 @@ class Experiment(Base):
             new_trial._properties["generation_model_key"] = generation_model_key
 
             # Copy all run_metadata by default.
-            if copy_run_metadata_keys is None:
-                copy_run_metadata_keys = list(trial.run_metadata.keys())
-
-            for run_metadata_field in copy_run_metadata_keys:
+            for run_metadata_field in (
+                trial.run_metadata
+                if copy_run_metadata_keys is None
+                else copy_run_metadata_keys
+            ):
                 new_trial.update_run_metadata(
                     {run_metadata_field: trial.run_metadata.get(run_metadata_field)}
                 )
