@@ -10,12 +10,48 @@ from ax.utils.common.testutils import TestCase
 from ax.utils.stats.model_fit_stats import (
     _fisher_exact_test_p,
     _kendall_tau_rank_correlation,
+    coefficient_of_determination,
     entropy_of_observations,
 )
 from scipy.stats import fisher_exact, kendalltau
 
 
 class TestModelFitStats(TestCase):
+    def test_coefficient_of_determination_scale_invariance(self) -> None:
+        y_obs = np.array([1.0, 2.0, 3.0, 4.0])
+        y_pred = np.array([1.0, 2.0, 3.0, 10.0])
+        expected = coefficient_of_determination(y_obs=y_obs, y_pred=y_pred)
+        # ss_res = 36 and ss_tot = 5, so R^2 = 1 - 36 / 5 = -6.2.
+        self.assertAlmostEqual(expected, -6.2)
+        for scale in (1e-9, 1e-6, 1e6):
+            with self.subTest(scale=scale):
+                self.assertAlmostEqual(
+                    coefficient_of_determination(
+                        y_obs=y_obs * scale, y_pred=y_pred * scale
+                    ),
+                    expected,
+                )
+        # An explicit eps is relative, so it is scale invariant too.
+        self.assertAlmostEqual(
+            coefficient_of_determination(
+                y_obs=y_obs * 1e-9, y_pred=y_pred * 1e-9, eps=0.1
+            ),
+            coefficient_of_determination(y_obs=y_obs, y_pred=y_pred, eps=0.1),
+        )
+
+    def test_coefficient_of_determination_constant_observations(
+        self,
+    ) -> None:
+        y_obs = np.array([2.0, 2.0, 2.0])
+        self.assertEqual(coefficient_of_determination(y_obs=y_obs, y_pred=y_obs), 1.0)
+        self.assertEqual(
+            coefficient_of_determination(y_obs=y_obs, y_pred=np.array([2.0, 2.0, 3.0])),
+            0.0,
+        )
+        zeros = np.zeros(3)
+        self.assertEqual(coefficient_of_determination(y_obs=zeros, y_pred=zeros), 1.0)
+        self.assertEqual(coefficient_of_determination(y_obs=zeros, y_pred=y_obs), 0.0)
+
     def test_kendall_tau_rank_correlation(self) -> None:
         # Create a dummy set of observations and predictions
         y_obs = np.array([1.0, 3.0, 2.0, 5.0, 7.0, 3.0])
