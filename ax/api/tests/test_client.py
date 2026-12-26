@@ -1406,6 +1406,47 @@ class TestClient(TestCase):
             client.get_best_parameterization()
 
     @mock_botorch_optimize
+    def test_get_best_parameterization_with_outcome_constraint(self) -> None:
+        client = Client()
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x1", parameter_type="float", bounds=(0, 1)),
+            ],
+        )
+        client.configure_optimization(objective="foo", outcome_constraints=["bar <= 0"])
+        client.configure_generation_strategy(
+            initialization_budget=1, initialize_with_center=False
+        )
+        client.get_next_trials(max_trials=1)
+        with self.assertRaisesRegex(ValueError, "experiment contains no data"):
+            client.get_best_parameterization()
+
+        def complete_trial(x1: float) -> int:
+            index = client.attach_trial(parameters={"x1": x1})
+            client.complete_trial(trial_index=index, raw_data={"foo": x1, "bar": x1})
+            return index
+
+        for x1 in (0.9, 0.7, 0.5, 0.3, 0.1):
+            complete_trial(x1)
+        client.get_next_trials(max_trials=1)  # Fits a model.
+        for use_model_predictions in (True, False):
+            with self.assertRaisesRegex(
+                ValueError, "No points satisfied all outcome constraints"
+            ):
+                client.get_best_parameterization(
+                    use_model_predictions=use_model_predictions
+                )
+
+        # The only feasible trial has the lowest objective.
+        feasible_index = complete_trial(0.0)
+        client.get_next_trials(max_trials=1)
+        for use_model_predictions in (True, False):
+            _, _, index, _ = client.get_best_parameterization(
+                use_model_predictions=use_model_predictions
+            )
+            self.assertEqual(index, feasible_index)
+
+    @mock_botorch_optimize
     def test_get_pareto_frontier(self) -> None:
         client = Client()
 

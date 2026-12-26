@@ -47,6 +47,10 @@ from ax.early_stopping.strategies import (
 from ax.exceptions.core import ObjectNotFoundError, UnsupportedError
 from ax.generation_strategy.generation_strategy import GenerationStrategy
 from ax.orchestration.orchestrator import Orchestrator, OrchestratorOptions
+from ax.service.utils.best_point import (
+    get_best_raw_objective_point_with_trial_index,
+    violates_outcome_constraints,
+)
 from ax.service.utils.best_point_mixin import BestPointMixin
 from ax.storage.json_store.decoder import (
     generation_strategy_from_json,
@@ -885,9 +889,10 @@ class Client(WithDBSettingsBase):
 
         If ``use_model_predictions`` is ``True``, first attempts to do so with the
         model used in optimization and its corresponding predictions if available. If
-        ``use_model_predictions`` is ``False`` or attempts to use the model fails,
-        falls back to the best raw objective based on the data fetched from the
-        ``Experiment``.
+        ``use_model_predictions`` is ``False``, attempts to use the model fails, or the
+        model favors a parameterization which was observed to violate outcome
+        constraints, falls back to the best raw objective based on the data fetched
+        from the ``Experiment``.
 
         Parameterizations which were observed to violate outcome constraints are not
         eligible to be the best parameterization.
@@ -900,6 +905,10 @@ class Client(WithDBSettingsBase):
             - The trial which most recently ran the best parameterization
             - The name of the best arm (each trial has a unique name associated with
                 each parameterization)
+
+        Raises:
+            ValueError: If no trial is eligible, for example because every completed
+                trial violates an outcome constraint. The message states the reason.
         """
 
         if self._experiment.optimization_config is None:
@@ -925,13 +934,20 @@ class Client(WithDBSettingsBase):
 
         # Note: Using BestPointMixin directly instead of inheriting to avoid exposing
         # unwanted public methods
-        trial_index, parameterization, model_prediction = none_throws(
-            BestPointMixin._get_best_trial(
-                experiment=self._experiment,
-                generation_strategy=self._generation_strategy_or_choose(),
-                use_model_predictions=use_model_predictions,
-            )
+        best_trial = BestPointMixin._get_best_trial(
+            experiment=self._experiment,
+            generation_strategy=self._generation_strategy_or_choose(),
+            use_model_predictions=use_model_predictions,
         )
+        if best_trial is None or violates_outcome_constraints(
+            experiment=self._experiment, trial_index=best_trial[0]
+        ):
+            # The model can favor a trial that violates an outcome constraint. The raw
+            # objective excludes such trials. It raises the reason if none is left.
+            best_trial = get_best_raw_objective_point_with_trial_index(
+                experiment=self._experiment
+            )
+        trial_index, parameterization, model_prediction = best_trial
 
         return cast(
             tuple[TParameterization, TOutcome, int, str],
