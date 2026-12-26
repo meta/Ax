@@ -1461,6 +1461,23 @@ class ExperimentTest(TestCase):
             len(map_data_experiment.trials), len(old_experiment.trials) - 1
         )
 
+    def test_warm_start_copies_run_metadata_of_each_trial(self) -> None:
+        old_experiment = get_branin_experiment()
+        metadata = [{"job_id": 1}, {"job_id": 2, "checkpoint": "a"}, {"host": "b"}]
+        for run_metadata in metadata:
+            trial = old_experiment.new_trial(
+                generator_run=get_sobol(old_experiment.search_space).gen(n=1)
+            )
+            trial.update_run_metadata(run_metadata)
+            trial.mark_running(no_runner_required=True)
+
+        new_experiment = get_branin_experiment()
+        copied_trials = new_experiment.warm_start_from_old_experiment(
+            old_experiment=old_experiment
+        )
+
+        self.assertEqual([t.run_metadata for t in copied_trials], metadata)
+
     def test_clone_with(self) -> None:
         init_test_engine_and_session_factory(force_init=True)
         experiment = get_branin_experiment(
