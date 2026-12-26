@@ -724,6 +724,29 @@ def is_row_feasible(
     )
 
 
+def violates_outcome_constraints(experiment: Experiment, trial_index: int) -> bool:
+    """Whether the data of a trial violate an outcome constraint.
+
+    A constraint is violated if the 95% confidence interval of its metric lies outside
+    of the bound, as in ``is_row_feasible``. Missing data are not a violation.
+
+    Args:
+        experiment: Experiment with the trial and an optimization config.
+        trial_index: Index of the trial to check.
+    """
+    optimization_config = none_throws(experiment.optimization_config)
+    if any(oc.relative for oc in optimization_config.all_constraints):
+        optimization_config = derelativize_opt_config(
+            optimization_config=optimization_config, experiment=experiment
+        )
+    is_feasible = is_row_feasible(
+        df=experiment.lookup_data(trial_indices=[trial_index]).df,
+        optimization_config=optimization_config,
+        undetermined_value=True,
+    )
+    return not is_feasible.all()
+
+
 def _is_all_noiseless(df: pd.DataFrame, metric_name: str) -> bool:
     """Noiseless is defined as SEM = 0 or SEM = NaN on a given metric (usually
     the objective).

@@ -43,6 +43,7 @@ from ax.service.utils.best_point import (
     get_values_of_outcomes_single_or_scalarized_objective,
     is_row_feasible,
     logger as best_point_logger,
+    violates_outcome_constraints,
 )
 from ax.service.utils.best_point_utils import select_baseline_name_default_first_trial
 from ax.service.utils.instantiation import ObjectiveProperties
@@ -947,6 +948,30 @@ class TestBestPointUtils(TestCase):
         pd.testing.assert_index_equal(
             df.index, feasible_series.index, check_names=False
         )
+
+    def test_violates_outcome_constraints(self) -> None:
+        exp = get_experiment_with_observations(
+            observations=[[1, 2], [1, 1], [1, -1], [1, np.nan]], constrained=True
+        )
+        with self.subTest("m2 >= 0"):
+            self.assertEqual(
+                [violates_outcome_constraints(exp, i) for i in exp.trials],
+                [False, False, True, False],
+            )
+
+        with self.subTest("m2 at least as high as in the first trial"):
+            exp.status_quo = exp.trials[0].arms[0]
+            opt_config = none_throws(exp.optimization_config).clone()
+            opt_config.outcome_constraints = [
+                OutcomeConstraint(
+                    metric=Metric("m2"), op=ComparisonOp.GEQ, bound=0.0, relative=True
+                )
+            ]
+            exp.optimization_config = opt_config
+            self.assertEqual(
+                [violates_outcome_constraints(exp, i) for i in exp.trials],
+                [False, True, True, False],
+            )
 
     def test_is_row_feasible_scalarized_constraint(self) -> None:
         """is_row_feasible evaluates multi-metric constraints across components."""
