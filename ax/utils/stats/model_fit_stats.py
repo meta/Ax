@@ -102,14 +102,21 @@ def coefficient_of_determination(
         y_obs: An array of observations for a single metric.
         y_pred: An array of the predicted values corresponding to y_obs.
         se_pred: Not used, kept for API compatibility.
-        eps: A small constant to add to the denominator for numerical stability.
+        eps: A small relative constant, scaled by the total sum of squares.
 
     Returns:
         The scalar coefficient of determination, "R squared".
     """
     ss_res = ((y_obs - y_pred) ** 2).sum()
     ss_tot = ((y_obs - y_obs.mean()) ** 2).sum()
-    return 1 - (ss_res / (ss_tot + eps))
+    # Constant observations have no variance to explain: return a perfect
+    # score for perfect predictions and 0 otherwise, instead of dividing
+    # by a fixed epsilon, which would be scale-dependent.
+    if ss_tot == 0:
+        return 1.0 if ss_res == 0 else 0.0
+    # Scale eps by ss_tot so it stays relative: both sums of squares scale
+    # quadratically, so a fixed epsilon would dominate for small values.
+    return float(1 - (ss_res / (ss_tot + eps * ss_tot)))
 
 
 def mean_of_the_standardized_error(  # i.e. standardized bias
