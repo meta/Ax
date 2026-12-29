@@ -260,6 +260,23 @@ class TestBestPointMixin(TestCase):
             # Trial 3: 10 (15 > 10), Trial 4: 5
             self.assertEqual(trace, {0: 11, 1: 10, 3: 10, 4: 5})
 
+    def test_get_trace_with_nan_observations(self) -> None:
+        with self.subTest("NaN objective"):
+            exp = get_experiment_with_observations(
+                observations=[[11], [np.nan], [9], [15]], minimize=True
+            )
+            self.assertEqual(get_trace(exp), {0: 11, 2: 9, 3: 9})
+
+        with self.subTest("NaN constraint metric"):
+            exp = get_experiment_with_observations(
+                observations=[[1, 1], [5, np.nan], [3, 1]], constrained=True
+            )
+            self.assertEqual(get_trace(exp), {0: 1, 2: 3})
+
+        with self.subTest("All observations are NaN"):
+            exp = get_experiment_with_observations(observations=[[np.nan], [np.nan]])
+            self.assertEqual(get_trace(exp), {})
+
     def test_get_trace_with_include_status_quo(self) -> None:
         with self.subTest("Multi-objective: status quo dominates in some trials"):
             # Create experiment with multi-objective optimization where status quo

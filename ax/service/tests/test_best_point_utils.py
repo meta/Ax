@@ -621,6 +621,19 @@ class TestBestPointUtils(TestCase):
         with self.assertRaisesRegex(ValueError, "No points satisfied"):
             get_best_raw_objective_point_with_trial_index(exp, opt_conf)
 
+    def test_best_raw_objective_point_with_nan_objective(self) -> None:
+        exp = get_experiment_with_observations(observations=[[1.0], [np.nan], [3.0]])
+        trial_index, _, (means, _) = get_best_raw_objective_point_with_trial_index(exp)
+        self.assertEqual(trial_index, 2)
+        self.assertEqual(means, {"m1": 3.0})
+
+        with self.subTest("All observations are NaN"):
+            exp = get_experiment_with_observations(observations=[[np.nan], [np.nan]])
+            with self.assertRaisesRegex(
+                ValueError, "no completed trials have complete metric data"
+            ):
+                get_best_raw_objective_point_with_trial_index(exp)
+
     def test_best_raw_objective_point_scalarized(self) -> None:
         exp = get_branin_experiment()
         exp.optimization_config = OptimizationConfig(

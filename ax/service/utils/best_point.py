@@ -150,6 +150,9 @@ def get_best_raw_objective_point_with_trial_index(
         if avail == MetricAvailability.COMPLETE
     }
     completed_df = completed_df[completed_df["trial_index"].isin(complete_trials)]
+    completed_df = _drop_arm_pulls_with_nan(
+        df=completed_df, metric_names=optimization_config.metric_names
+    )
     if len(completed_df) == 0:
         raise ValueError(
             "Cannot identify best point: no completed trials have complete "
@@ -1097,6 +1100,17 @@ def _compute_trace_values(
     return values, maximize
 
 
+def _drop_arm_pulls_with_nan(df: pd.DataFrame, metric_names: set[str]) -> pd.DataFrame:
+    """Drop all rows of each (trial, arm) that has a NaN mean for a required metric.
+
+    ``compute_metric_availability`` only checks that a metric name appears in a
+    trial's data, so a trial with a NaN observation still counts as complete.
+    """
+    is_nan = df["mean"].isna() & df["metric_name"].isin(metric_names)
+    has_nan = is_nan.groupby([df["trial_index"], df["arm_name"]]).transform("any")
+    return df[~has_nan]
+
+
 def _pivot_data_with_feasibility(
     df: pd.DataFrame,
     index: list[str],
@@ -1365,6 +1379,7 @@ def get_trace(
         if avail == MetricAvailability.COMPLETE
     }
     df = df[df["trial_index"].isin(complete_trials)]
+    df = _drop_arm_pulls_with_nan(df=df, metric_names=optimization_config.metric_names)
     if len(df) == 0:
         return {}
 
