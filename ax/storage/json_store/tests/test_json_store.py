@@ -43,6 +43,7 @@ from ax.core.analysis_card import (
     ErrorAnalysisCard,
     NotApplicableStateAnalysisCard,
 )
+from ax.core.arm import Arm
 from ax.core.auxiliary import AuxiliaryExperimentPurpose
 from ax.core.data import Data
 from ax.core.generator_run import GeneratorRun
@@ -2267,6 +2268,41 @@ class JSONStoreTest(TestCase):
                 for warning in cm.output
             )
         )
+
+    def test_batch_trial_status_quo_weight_round_trip(self) -> None:
+        """A status quo arm added with a weight other than 1 must load back."""
+        experiment = get_branin_experiment(with_status_quo=True)
+        trial = experiment.new_batch_trial()
+        trial.add_arm(Arm(parameters={"x1": 1.0, "x2": 2.0}))
+        trial.add_status_quo_arm(weight=0.5)
+        expected = {arm.name: weight for arm, weight in trial.arm_weights.items()}
+        self.assertEqual(expected["status_quo"], 0.5)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "experiment.json")
+            save_experiment(experiment, path)
+            loaded = load_experiment(path)
+
+        loaded_trial = loaded.trials[0]
+        self.assertEqual(
+            {arm.name: weight for arm, weight in loaded_trial.arm_weights.items()},
+            expected,
+        )
+
+    def test_batch_trial_status_quo_not_in_trial_loads_with_weight_one(self) -> None:
+        """Trials saved before the status quo was stored in their generator runs."""
+        experiment = get_branin_experiment(with_status_quo=True)
+        trial = experiment.new_batch_trial()
+        trial.add_arm(Arm(parameters={"x1": 1.0, "x2": 2.0}))
+        self.assertNotIn("status_quo", trial.arms_by_name)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "experiment.json")
+            save_experiment(experiment, path)
+            loaded = load_experiment(path)
+
+        weights = {arm.name: w for arm, w in loaded.trials[0].arm_weights.items()}
+        self.assertEqual(weights["status_quo"], 1.0)
 
     def test_parameter_backfill_and_default_value_round_trip(self) -> None:
         """``backfill_value`` and ``default_value`` (set when a parameter is
