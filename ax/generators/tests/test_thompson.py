@@ -237,6 +237,30 @@ class ThompsonSamplerTest(TestCase):
         ):
             self.assertAlmostEqual(weight, expected_weight, delta=0.15)
 
+    def test_TopTwo_ignores_infeasible_arms(self) -> None:
+        # Arm [4, 4] violates the constraint (metric 2 <= 0) in every sample.
+        # With topk=2 it must not be counted as a winner in samples where fewer
+        # than two arms are feasible.
+        generator = ThompsonSampler(num_samples=2000, min_weight=0.0, topk=2)
+        generator.fit(
+            Xs=self.multiple_metrics_Xs,
+            Ys=[[1.0, 0.9, 0.8, 5.0], [0.0, 0.0, 0.0, 10.0]],
+            Yvars=[[1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1e-6]],
+            parameter_values=self.parameter_values,
+            outcome_names=self.outcome_names,
+        )
+        _, _, gen_metadata = generator.gen(
+            n=4,
+            parameter_values=self.parameter_values,
+            objective_weights=np.array([1, 0]),
+            outcome_constraints=(np.array([[0, 1]]), np.array([[0]])),
+        )
+        arms_to_weights = dict(
+            (tuple(arm), weight) for arm, weight in gen_metadata["arms_to_weights"]
+        )
+        self.assertEqual(arms_to_weights[(4, 4)], 0.0)
+        self.assertAlmostEqual(sum(arms_to_weights.values()), 1.0)
+
     def test_ThompsonSamplerOutcomeConstraintsInfeasible(self) -> None:
         generator = ThompsonSampler(min_weight=0.0)
         generator.fit(

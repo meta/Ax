@@ -174,7 +174,7 @@ def _compute_sq_val(
     status quo values. For single-metric constraints, returns the status quo
     value for that metric.
     """
-    if len(c.metric_weights) > 1:
+    if c.is_scalarized:
         missing_metrics = {sig for sig, _ in c.metric_weights if sig not in f}
         if len(missing_metrics) > 0:
             raise DataRequiredError(
@@ -228,7 +228,8 @@ def derelativize_bound(
     sq_val: float,
 ) -> float:
     """Derelativize a bound. Note that a positive `bound` makes the derelativized bound
-    larger than `sq_val`, i.e. `bound < sq_val`, regardless of the sign of `sq_val`.
+    larger than `sq_val`, i.e. `derelativized_bound > sq_val`, regardless of the sign
+    of `sq_val`.
 
     Args:
         bound: The bound to derelativize in percentage terms, so a bound of 1

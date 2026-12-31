@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import warnings
 
@@ -31,7 +30,7 @@ OC_STR = (
     'objective=Objective(expression="m1"), '
     "outcome_constraints=[OutcomeConstraint(m3 >= -0.25), "
     "OutcomeConstraint(m4 <= 0.25), "
-    "ScalarizedOutcomeConstraint(0.5*m3 + 0.5*m4 >= 0.9975 * baseline)])"
+    "OutcomeConstraint(0.5*m3 + 0.5*m4 >= 0.9975 * baseline)])"
 )
 
 MOOC_STR = (

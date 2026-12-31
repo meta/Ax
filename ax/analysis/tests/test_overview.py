@@ -32,7 +32,6 @@ from ax.core.generator_run import GeneratorRun
 from ax.core.metric import Metric
 from ax.core.objective import Objective
 from ax.core.optimization_config import OptimizationConfig
-from ax.core.outcome_constraint import ScalarizedOutcomeConstraint
 from ax.core.parameter import ChoiceParameter, ParameterType
 from ax.core.search_space import SearchSpace
 from ax.generation_strategy.generation_strategy import (
@@ -402,9 +401,7 @@ class TestOverview(TestCase):
         self.assertIsNotNone(outcome_constraints)
 
         scalarized_constraints = [
-            constraint
-            for constraint in outcome_constraints
-            if isinstance(constraint, ScalarizedOutcomeConstraint)
+            constraint for constraint in outcome_constraints if constraint.is_scalarized
         ]
         self.assertGreater(
             len(scalarized_constraints),

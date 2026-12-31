@@ -10,10 +10,9 @@ import math
 import sys
 import time
 import warnings
-from collections.abc import Sequence
 from itertools import product
 from math import ceil
-from typing import Any, cast, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 from unittest import mock
 from unittest.mock import Mock, patch
 
@@ -54,7 +53,6 @@ from ax.exceptions.core import (
     UserInputError,
 )
 from ax.exceptions.generation_strategy import MaxParallelismReachedException
-from ax.generation_strategy.dispatch_utils import DEFAULT_BAYESIAN_CONCURRENCY
 from ax.generation_strategy.generation_strategy import (
     GenerationNode,
     GenerationStep,
@@ -84,7 +82,6 @@ from ax.storage.sqa_store.sqa_config import SQAConfig
 from ax.storage.sqa_store.structs import DBSettings
 from ax.utils.common.random import with_rng_seed
 from ax.utils.common.testutils import TestCase
-from ax.utils.measurement.synthetic_functions import Branin
 from ax.utils.testing.core_stubs import (
     DummyEarlyStoppingStrategy,
     get_branin_experiment,
@@ -111,6 +108,8 @@ def run_trials_using_recommended_parallelism(
     for num_trials, parallelism_setting in recommended_parallelism:
         if num_trials == -1:
             num_trials = remaining_trials
+        if parallelism_setting == -1:
+            parallelism_setting = num_trials
         for _ in range(ceil(num_trials / parallelism_setting)):
             in_flight_trials = []
             if parallelism_setting > remaining_trials:
@@ -499,7 +498,7 @@ class TestAxClient(TestCase):
             if i < 5:
                 self.assertEqual(gen_limit, 5 - i)
             else:
-                self.assertEqual(gen_limit, DEFAULT_BAYESIAN_CONCURRENCY)
+                self.assertEqual(gen_limit, -1)
             parameterization, trial_index = ax_client.get_next_trial()
             x, y = parameterization.get("x"), parameterization.get("y")
             ax_client.complete_trial(
@@ -554,9 +553,9 @@ class TestAxClient(TestCase):
                     )
                 },
             )
-        # Now one batch of GPEI trials can be produced, limited by parallelism.
-        trials_dict, is_complete = ax_client.get_next_trials(max_trials=10)
-        self.assertEqual(len(trials_dict), 3)
+        # The MBM node does not impose its own parallelism limit.
+        trials_dict, is_complete = ax_client.get_next_trials(max_trials=5)
+        self.assertEqual(len(trials_dict), 5)
         self.assertFalse(is_complete)
 
     @patch(
@@ -2525,7 +2524,7 @@ class TestAxClient(TestCase):
                 {"name": "y", "type": "range", "bounds": [0.0, 15.0]},
             ],
         )
-        self.assertEqual(ax_client.get_max_concurrency(), [(5, 5), (-1, 3)])
+        self.assertEqual(ax_client.get_max_concurrency(), [(5, 5), (-1, -1)])
         self.assertEqual(
             run_trials_using_recommended_parallelism(
                 ax_client, ax_client.get_max_concurrency(), 20
@@ -3577,45 +3576,56 @@ class TestAxClient(TestCase):
                 self.assertEqual(ff.parameters, fixed_features.parameters)
                 self.assertEqual(ff.trial_index, 0)
 
-    def test_SingleTaskGP_log_unordered_categorical_parameters(self) -> None:
-        logs = []
-
-        ax_client = AxClient(random_seed=0)
-        params = cast(
-            list[dict[str, TParamValue | Sequence[TParamValue] | dict[str, list[str]]]],
-            [
+    def test_default_generation_strategy_for_large_categorical_space(self) -> None:
+        ax_client = AxClient()
+        ax_client.create_experiment(
+            parameters=[
+                {"name": "x", "type": "range", "bounds": [0.0, 1.0]},
                 {
-                    "name": f"x{i + 1}",
-                    "type": "range",
-                    "bounds": [*Branin._domain[i]],
-                    "value_type": "float",
-                    "log_scale": False,
-                }
-                for i in range(2)
+                    "name": "category",
+                    "type": "choice",
+                    "values": [f"value_{i}" for i in range(100)],
+                    "is_ordered": False,
+                },
             ],
+            objectives={"branin": ObjectiveProperties(minimize=True)},
+        )
+        self.assertEqual(
+            [
+                node.generator_spec.generator_enum
+                for node in ax_client.generation_strategy._nodes
+            ],
+            [Generators.SOBOL, Generators.BOTORCH_MODULAR],
         )
 
-        with mock.patch(
-            "ax.generation_strategy.dispatch_utils.logger.info",
-            side_effect=(lambda log: logs.append(log)),
-        ):
+    def test_unsupported_dispatch_options_warn_and_are_ignored(self) -> None:
+        ax_client = AxClient()
+        options = {
+            "force_random_search": True,
+            "max_parallelism_override": 1,
+            "num_trials": 1,
+        }
+        with self.assertLogs("ax.service.ax_client", level="WARNING") as logs:
             ax_client.create_experiment(
-                name="branin_test_experiment",
-                parameters=params,
-                objectives={"branin": ObjectiveProperties(minimize=True)},
+                parameters=[{"name": "x", "type": "range", "bounds": [0.0, 1.0]}],
+                choose_generation_strategy_kwargs=options,
             )
-        found_no_log = False
-        for log in logs:
-            # This message is confusing because there
-            # are no unordered categorical parameters.
-            self.assertNotIn(
-                "categories for the unordered categorical parameters.", log
-            )
-
-            if "are no unordered categorical parameters." in log:
-                found_no_log = True
-
-        self.assertTrue(found_no_log)
+        self.assertIn(
+            "Ignoring unsupported legacy generation strategy options: "
+            "max_parallelism_override, num_trials.",
+            "\n".join(logs.output),
+        )
+        self.assertEqual(ax_client.get_max_concurrency(), [(-1, -1)])
+        trials, _ = ax_client.get_next_trials(max_trials=2)
+        self.assertEqual(len(trials), 2)
+        self.assertEqual(
+            options,
+            {
+                "force_random_search": True,
+                "max_parallelism_override": 1,
+                "num_trials": 1,
+            },
+        )
 
     def test_with_node_based_gs(self) -> None:
         sobol_gs = GenerationStrategy(

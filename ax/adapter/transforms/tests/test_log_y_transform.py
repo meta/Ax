@@ -214,6 +214,46 @@ class LogYTransformTest(TestCase):
             str(cm.exception),
         )
 
+        # Multi-metric constraint involving a log-transformed metric fails even
+        # when the transformed metric is not first.
+        scalarized_with_m1 = OutcomeConstraint(
+            expression="m3 + m1 <= 5.0",
+            metric_name_to_signature={"m3": "m3", "m1": "m1"},
+        )
+        with self.assertRaisesRegex(
+            NotImplementedError, "LogY cannot be used for metric"
+        ):
+            tf.transform_optimization_config(
+                OptimizationConfig(
+                    objective=objective_m2,
+                    outcome_constraints=[scalarized_with_m1],
+                ),
+                None,
+                None,
+            )
+        with self.assertRaisesRegex(
+            ValueError, "LogY cannot untransform scalarized outcome constraint"
+        ):
+            tf.untransform_outcome_constraints([scalarized_with_m1])
+
+        # Multi-metric constraint on non-transformed metrics passes through.
+        scalarized_unrelated = OutcomeConstraint(
+            expression="m3 + m4 <= 5.0",
+            metric_name_to_signature={"m3": "m3", "m4": "m4"},
+        )
+        oc_unrelated = OptimizationConfig(
+            objective=objective_m2,
+            outcome_constraints=[scalarized_unrelated],
+        )
+        self.assertEqual(
+            tf.transform_optimization_config(deepcopy(oc_unrelated), None, None),
+            oc_unrelated,
+        )
+        self.assertEqual(
+            tf.untransform_outcome_constraints([scalarized_unrelated]),
+            [scalarized_unrelated],
+        )
+
     def test_TransformOptimizationConfigMOO(self) -> None:
         m1 = Metric(name="m1", lower_is_better=False)
         m2 = Metric(name="m2", lower_is_better=True)
@@ -237,6 +277,34 @@ class LogYTransformTest(TestCase):
             metric=m1, bound=math.log(1.234), relative=False
         )
         self.assertEqual(oc_tf, oc)
+
+        # Scalarized objective threshold touching a log-transformed metric fails;
+        # one on unrelated metrics passes through.
+        scalarized_thresh_m1 = OutcomeConstraint(
+            expression="m3 + m1 >= 1.0",
+            metric_name_to_signature={"m3": "m3", "m1": "m1"},
+        )
+        with self.assertRaisesRegex(
+            NotImplementedError, "LogY cannot be used for metric"
+        ):
+            tf.transform_optimization_config(
+                MultiObjectiveOptimizationConfig(
+                    objective=mo, objective_thresholds=[scalarized_thresh_m1]
+                ),
+                None,
+                None,
+            )
+        scalarized_thresh_other = OutcomeConstraint(
+            expression="m2 + m3 <= 1.0",
+            metric_name_to_signature={"m2": "m2", "m3": "m3"},
+        )
+        oc_other = MultiObjectiveOptimizationConfig(
+            objective=mo, objective_thresholds=[scalarized_thresh_other]
+        )
+        self.assertEqual(
+            tf.transform_optimization_config(deepcopy(oc_other), None, None),
+            oc_other,
+        )
 
     def _base_test_transform_experiment_data(
         self,
@@ -301,6 +369,85 @@ class LogYTransformTest(TestCase):
                 expected_m2_sems,
                 equal_nan=True,
             )
+        )
+
+    def test_log_y_preserves_small_noise_in_observations(self) -> None:
+        # Exercise both the vectorized and the selected-metric paths.
+        for metrics in (["m1"], ["m1", "m2"]):
+            with self.subTest(metrics=metrics):
+                transform = LogY(config={"metrics": metrics})
+                data = ObservationData(
+                    metric_signatures=["m1", "m2"],
+                    means=np.array([1e9, 2.0]),
+                    covariance=np.diag([1.0, 0.25]),
+                )
+                original = deepcopy(data)
+                transform._transform_observation_data([data])
+                self.assertAlmostEqual(data.means[0], math.log(1e9))
+                np.testing.assert_allclose(data.covariance[0, 0], 1e-18, atol=0)
+                if "m2" not in metrics:
+                    self.assertEqual(data.means[1], 2.0)
+                    self.assertEqual(data.covariance[1, 1], 0.25)
+
+                transform._untransform_observation_data([data])
+                np.testing.assert_allclose(data.means, original.means)
+                np.testing.assert_allclose(data.covariance, original.covariance)
+
+    def test_experiment_data_in_different_units(self) -> None:
+        # Rescaling both inputs shifts only the log mean, even when squaring
+        # either input would underflow or overflow.
+        scales = [1e-200, 1.0, 1e200]
+        untransformed_sems = [0.2, np.nan, 0.2]
+        z = 1.959963984540054
+        variance = math.log1p(0.25)
+        for match_ci, ratio, mean_shift, expected_sem in (
+            (False, 0.5, -variance / 2, math.sqrt(variance)),
+            (True, 0.25, 0.0, math.log((1 + z / 4) / (1 - z / 4)) / (2 * z)),
+        ):
+            with self.subTest(match_ci_width=match_ci):
+                sems = [[s * ratio, sem] for s, sem in zip(scales, untransformed_sems)]
+                data = extract_experiment_data(
+                    experiment=get_experiment_with_observations(
+                        observations=[[s, 3.0] for s in scales], sems=sems
+                    ),
+                    data_loader_config=DataLoaderConfig(),
+                )
+                transform = LogY(config={"metrics": ["m1"], "match_ci_width": match_ci})
+                with np.errstate(all="raise"):
+                    result = transform.transform_experiment_data(
+                        experiment_data=data
+                    ).observation_data
+                np.testing.assert_allclose(
+                    result["mean", "m1"], np.log(scales) + mean_shift
+                )
+                np.testing.assert_allclose(result["sem", "m1"], expected_sem)
+                np.testing.assert_array_equal(result["mean", "m2"], 3.0)
+                np.testing.assert_array_equal(result["sem", "m2"], untransformed_sems)
+
+    def test_experiment_data_mixed_noise(self) -> None:
+        # The transformed SEM can be representable even if its square isn't.
+        experiment = get_experiment_with_observations(
+            observations=[[1.0, 1e-200], [1.0, 1.0], [1.0, 2.0]],
+            sems=[[1e-200, 1e200], [0.0, 1e-9], [np.nan, np.nan]],
+        )
+        data = extract_experiment_data(
+            experiment=experiment, data_loader_config=DataLoaderConfig()
+        )
+        transform = LogY(config={"metrics": ["m1", "m2"]})
+        with np.errstate(all="raise"):
+            result = transform.transform_experiment_data(data).observation_data
+
+        np.testing.assert_allclose(result["sem", "m1"], [1e-200, 0.0, np.nan], atol=0)
+        # log(1 + 10**800) rounds to 800 log(10).
+        np.testing.assert_allclose(
+            result["sem", "m2"],
+            [math.sqrt(800 * math.log(10)), 1e-9, np.nan],
+            atol=0,
+        )
+        np.testing.assert_allclose(
+            result["mean", "m2"],
+            [-600 * math.log(10), -5e-19, math.log(2)],
+            atol=0,
         )
 
     def test_transform_experiment_data(self) -> None:
@@ -409,3 +556,66 @@ class LogNormTest(TestCase):
         mu_ln, var_ln = norm_to_lognorm(mu_n, var_n)
         self.assertTrue(np.allclose(mu_ln, np.ones(3)))
         self.assertTrue(np.allclose(var_ln, (np.exp(1) - 1) * np.ones(3)))
+
+    def test_small_relative_variance(self) -> None:
+        for dtype, variance in ((np.float32, 1e-9), (np.float64, 1e-20)):
+            with self.subTest(dtype=dtype):
+                mean = np.ones(1, dtype=dtype)
+                noise = np.array([variance], dtype=dtype)
+                # Check each direction independently. An absolute tolerance
+                # would let zero pass for these variances.
+                log_mean, log_var = lognorm_to_norm(mean, noise)
+                expected = math.log1p(variance)
+                np.testing.assert_allclose(log_mean, -expected / 2, rtol=2e-6, atol=0)
+                np.testing.assert_allclose(log_var, expected, rtol=2e-6, atol=0)
+
+                _, restored = norm_to_lognorm(np.zeros_like(mean), noise)
+                np.testing.assert_allclose(
+                    restored,
+                    math.expm1(variance) * math.exp(variance),
+                    rtol=2e-6,
+                    atol=0,
+                )
+
+    def test_moment_round_trip_at_extreme_scales(self) -> None:
+        # Each row gives the original mean and variance, then the log variance.
+        log_10 = math.log(10)
+        means, variances, expected_log_vars = np.array(
+            [
+                (1e200, 1e300, 1e-100),
+                (1e-200, 1e-300, 100 * log_10),
+                (1e-200, 1e100, 500 * log_10),
+                (1e154, 1.0, 1e-308),
+                (1e155, 1.0, 1e-310),
+                (1e-200, 0.0, 0.0),
+                (1e200, 0.0, 0.0),
+                (1e200, np.nan, np.nan),
+                (1.0, 1e-20, 1e-20),
+            ]
+        ).T
+        with np.errstate(all="raise"):
+            log_means, log_vars = lognorm_to_norm(mu_ln=means, var_ln=variances)
+            restored_means, restored_vars = norm_to_lognorm(
+                mu_n=log_means, var_n=log_vars
+            )
+
+        expected_log_means = np.log(means) - np.nan_to_num(expected_log_vars) / 2
+        for actual, expected in (
+            (log_means, expected_log_means),
+            (log_vars, expected_log_vars),
+            (restored_means, means),
+            (restored_vars, variances),
+        ):
+            np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=0)
+
+    def test_prediction_variance_with_extreme_exponents(self) -> None:
+        # The first variance is 1 - exp(-800). In the second prediction
+        # exp(2 * mean) overflows but its product with the noise is finite.
+        with np.errstate(all="raise"):
+            means, variances = norm_to_lognorm(
+                np.array([-800.0, 400.0]), np.array([800.0, 1e-100])
+            )
+        np.testing.assert_allclose(means, [math.exp(-400), math.exp(400)])
+        np.testing.assert_allclose(
+            variances, [1.0, math.exp(800 - 100 * math.log(10))], rtol=1e-12
+        )

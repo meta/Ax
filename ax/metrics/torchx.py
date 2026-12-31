@@ -40,12 +40,14 @@ class TorchXMetric(Metric):
 
     .. code-block:: python
 
-    tracker = torchx.runtime.tracking.FsspecResultTracker(tracker_base)
-    tracker[str(trial_index)] = {metric_name: value}
+        tracker = torchx.runtime.tracking.FsspecResultTracker(tracker_base)
+        tracker[str(trial_index)] = {metric_name: value}
 
-    # -- or --
-    tracker[str(trial_index)] = {"metric_name/mean": mean_value,
-                                "metric_name/sem": sem_value}
+        # -- or --
+        tracker[str(trial_index)] = {
+            "metric_name/mean": mean_value,
+            "metric_name/sem": sem_value,
+        }
 
     """
 

@@ -45,7 +45,7 @@ def get_sobol_mbm_generation_strategy(
     generator_gen_kwargs: dict[str, Any] | None = None,
     batch_size: int = 1,
 ) -> GenerationStrategy:
-    """Get a `BenchmarkMethod` that uses Sobol followed by MBM.
+    """Get a `GenerationStrategy` that uses Sobol followed by MBM.
 
     Args:
         model_cls: BoTorch model class, e.g. SingleTaskGP
@@ -61,8 +61,8 @@ def get_sobol_mbm_generation_strategy(
 
     Example:
         >>> # A simple example
-        >>> from ax.benchmark.methods.sobol_botorch_modular import (
-        ...     get_sobol_mbm_generation_strategy
+        >>> from ax.benchmark.methods.modular_botorch import (
+        ...     get_sobol_mbm_generation_strategy,
         ... )
         >>> gs = get_sobol_mbm_generation_strategy(
         ...     model_cls=SingleTaskGP,
@@ -141,8 +141,8 @@ def get_sobol_botorch_modular_acquisition(
 
     Example:
         >>> # A simple example
-        >>> from ax.benchmark.methods.sobol_botorch_modular import (
-        ...     get_sobol_botorch_modular_acquisition
+        >>> from ax.benchmark.methods.modular_botorch import (
+        ...     get_sobol_botorch_modular_acquisition,
         ... )
         >>>
         >>> method = get_sobol_botorch_modular_acquisition(

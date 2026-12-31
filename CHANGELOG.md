@@ -2,6 +2,80 @@
 
 The release log for Ax.
 
+## [1.4.0] -- Dec 23, 2026
+
+### Compatibility
+
+* **SQL upgrade required for existing databases:** Ax 1.4.0 adds `analysis_card_v2.ttl_timestamp` (#5281). If you use JSON storage or are creating a new database, no action is needed. Otherwise, back up your database, pause writers, and run the statement below **only if** `analysis_card_v2` exists and the column is missing:
+  ```sql
+  ALTER TABLE analysis_card_v2
+    ADD COLUMN ttl_timestamp BIGINT NOT NULL DEFAULT 0;
+  ```
+  No backfill is needed. After upgrading, verify you can read and save analysis cards before resuming writers.
+* Require BoTorch 0.19.0. Install `ax-platform[fully_bayesian]` to use fully Bayesian models, including `Client`'s `method="quality"` generation strategy (#5381).
+
+### Client API (`ax/api`)
+
+* `Client.configure_optimization` supports outcome constraints on objective metrics in multi-objective optimization. Bounds against the optimization direction now remain outcome constraints instead of being misinterpreted as objective thresholds (#5234, #5239).
+* `ChoiceParameterConfig` supports `log_scale=True` (#5235, #5307).
+* `Client.configure_generation_strategy(fit_tracking_metrics=False)` records tracking metrics without fitting models for them. Model-based analyses are then unavailable for those metrics (#5238).
+* `Client.save_to_json_file` writes valid JSON for experiments containing non-finite values such as NaN or infinity, and those values round-trip on load (#5251).
+* Weighted outcome constraints such as `cost + 2 * latency <= 10` now retain all their coefficients throughout Ax. Only a standalone `baseline` token indicates a relative constraint; metric names such as `baseline_latency` stay absolute (#5310, #5333, #5334, #5335, #5337).
+* Decimal `RangeParameterConfig.step_size` values no longer drift or produce choices above the upper bound (#5358).
+* `Client.run_trials` reports unconfigured objective or constraint metrics before launching any trials (#5361).
+
+### Database and Storage (`ax/storage`)
+
+* Stop storing the full prediction grid in new `ContourPlot` cards' DataFrames, reducing SQL payload size without changing how the charts render (#5276).
+* Add `ttl_timestamp` to `analysis_card_v2` for analysis cards and groups; see **Compatibility** above for the one-time SQL upgrade statement (#5281).
+* Register `Log10` so model configurations that use it can round-trip through storage (#5308).
+* Preserve weighted outcome constraints in SQL using existing scalarized-constraint rows, without a schema change for this fix. JSON now writes all outcome constraints as expressions and still reads legacy encodings (#5325, #5326).
+* Store metric means and SEMs with more decimal precision in JSON and SQL, so small values are less likely to round to zero (#5327).
+* Preserve parameter `backfill_value` and `default_value` through JSON save and load (#5329).
+
+### Core (`ax/core`)
+
+* Add an optional arm-name prefix to `Experiment.new_batch_trial`; trial and arm indices still keep generated names unique (#5252).
+* Expose `OutcomeConstraint.is_scalarized` and `OutcomeConstraint.metric_name_to_weight` for inspecting expression-based constraints (#5331, #5332).
+* **Breaking for class-based callers:** `ScalarizedOutcomeConstraint(...)` still accepts the legacy constructor arguments, but now returns a plain `OutcomeConstraint`. Replace `isinstance` checks and subclassing of `ScalarizedOutcomeConstraint` with `OutcomeConstraint` and `.is_scalarized`, and use `.metric_weights` instead of `.weights`. Existing JSON and SQL records still load; no schema change is needed for this change (#5336).
+
+### Generation and Adapters (`ax/generators`, `ax/adapter`, `ax/generation_strategy`)
+
+* Store the original, untransformed optimization config on each `GeneratorRun` (#5228).
+* Add `ScaleRBFLinearKernel`, which combines local RBF covariance with a linear component (#5233).
+* Fix Sobol generation when fast-forwarding by zero, and filter invalid preference-group indices when preparing pairwise data (#5262, #5266).
+* Pass generator options through the transfer-learning fallback and handle narrow progression ranges in `MapKeyToFloat` (#5277, #5279).
+* Preserve feature order in discrete local search when some parameters are fixed (#5293).
+* Let `ExternalGenerationNode` use the same pausing criteria as other generation nodes (#5303).
+* Support outcome constraints in preference optimization, including a feasibility-first fallback when no feasible design has been observed (#5324).
+* Exclude infeasible arms from top-k Thompson sampling winners and rank regressing arms after non-regressing arms in `EBAshr` (#5343, #5344).
+* Keep observation and prediction variance finite for extreme values in the `LogY` transform (#5360).
+
+### Orchestration and Early Stopping
+
+* `Orchestrator` preserves the runner-reported trial status when fetching metrics fails. Incomplete optimization data still counts toward the failure-rate policy. Remove the unused `Metric.recoverable_exceptions` and `Metric.is_recoverable_fetch_e` hooks (#5120, #5287).
+* Count comparable learning curves by observed progression, not by the number of completed trials (#5229).
+* Add `StabilityGatedEarlyStoppingStrategy`, which stops persistently underperforming trials only after their curves stabilize. A supplied baseline participates in the comparison, even with just one candidate, but cannot itself be stopped (#5250, #5267, #5323).
+
+### Analysis and Visualization (`ax/analysis`, `ax/plot`)
+
+* Fix R-squared display on cross-validation cards (#5231).
+* Correct the test-of-no-effect analysis for deterministic data and report missing sample sizes explicitly (#5249).
+* Preserve numeric contour arrays when serializing Plotly charts and decode Graphviz SVGs correctly in analysis cards (#5278, #5289).
+* Correct marginal-effect standard errors and retain treatment uncertainty for zero relative changes or identical statistics (#5297, #5302, #5304).
+* Correct second-order Sobol sensitivity bootstrap indexing (#5338).
+* Keep valid Pareto points when only some objectives have thresholds and fix hypervolume reporting for a single selected objective (#5345, #5346).
+
+### Legacy API (`ax/service`)
+
+* The deprecated `AxClient` now uses the modern generation strategy selector for new automatically configured strategies. Unsupported legacy options, including parallelism overrides, now warn rather than taking effect; explicitly supplied and saved strategies are unchanged. Remove `choose_generation_strategy_legacy` (#5364, #5365).
+
+### Benchmarks and Documentation
+
+* Clarify in Getting Started that objective signs control optimization direction and `raw_data` should contain the original metric values (#5284).
+* Make benchmark surrogate feature ordering deterministic and retain the last observation at simulated trial completion (#5314, #5315).
+
+
 ## [1.3.0] -- Jun 4, 2026
 
 ### Compatibility

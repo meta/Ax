@@ -35,6 +35,7 @@ from ax.core.auxiliary import (
     AuxiliaryExperimentPurpose,
     TransferLearningMetadata,
 )
+from ax.core.data import Data
 from ax.core.experiment import Experiment
 from ax.core.experiment_status import ExperimentStatus
 from ax.core.generator_run import GeneratorRun
@@ -47,7 +48,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -68,7 +69,6 @@ from ax.exceptions.core import (
     UserInputError,
 )
 from ax.exceptions.storage import JSONDecodeError, SQADecodeError, SQAEncodeError
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.generation_strategy.transition_criterion import (
     MaxGenerationParallelism,
     MaxTrialsAwaitingData,
@@ -184,6 +184,8 @@ from ax.utils.testing.modeling_stubs import (
 )
 from plotly import graph_objects as go, io as pio
 from pyre_extensions import assert_is_instance, none_throws
+from sqlalchemy.dialects import mysql, postgresql, sqlite
+from sqlalchemy.schema import CreateTable
 
 logger: Logger = get_logger(__name__)
 
@@ -209,6 +211,25 @@ class SQAStoreTest(TestCase):
             get_range_parameter(),  # w
             get_range_parameter2(),  # x
         ]
+
+    def test_data_round_trip_keeps_small_metric_values(self) -> None:
+        # pandas' default ``double_precision`` of 10 decimals zeroed small values.
+        df = pd.DataFrame(
+            {
+                "trial_index": [0, 0],
+                "arm_name": ["0_0", "0_0"],
+                "metric_name": ["tiny", "nano"],
+                "metric_signature": ["tiny", "nano"],
+                "mean": [1.23456789e-12, 3.456789e-9],
+                "sem": [3.3e-13, 0.5],
+            }
+        )
+        config = SQAConfig()
+        sqa_data = Encoder(config).data_to_sqa(Data(df=df), trial_index=0, timestamp=0)
+        loaded = Decoder(config).data_from_sqa(sqa_data).df.set_index("metric_name")
+        self.assertAlmostEqual(loaded.loc["tiny", "mean"], 1.23456789e-12, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["nano", "mean"], 3.456789e-9, delta=1e-15)
+        self.assertAlmostEqual(loaded.loc["tiny", "sem"], 3.3e-13, delta=1e-15)
 
     def test_creation_of_test_db(self) -> None:
         init_test_engine_and_session_factory(tier_or_path=":memory:", force_init=True)
@@ -794,8 +815,8 @@ class SQAStoreTest(TestCase):
                     for constraint in none_throws(
                         gr.optimization_config
                     ).outcome_constraints:
-                        if isinstance(constraint, ScalarizedOutcomeConstraint):
-                            self.assertTrue(len(constraint.metric_names) > 0)
+                        if constraint.is_scalarized:
+                            self.assertIs(type(constraint), OutcomeConstraint)
 
     @patch(
         f"{Decoder.__module__}.Decoder.generator_run_from_sqa",
@@ -1398,6 +1419,24 @@ class SQAStoreTest(TestCase):
         self.assertEqual(loaded_constraint.metric_weights, constraint.metric_weights)
         self.assertEqual(loaded_constraint.op, constraint.op)
         self.assertEqual(loaded_constraint.bound, constraint.bound)
+
+    def test_decode_legacy_weighted_outcome_constraint(self) -> None:
+        """Decode component rows written before expressions were persisted."""
+        constraint = OutcomeConstraint(
+            expression="2*cost - latency <= 10",
+            metric_name_to_signature={"cost": "canonical_cost", "latency": "latency"},
+        )
+        row = self.encoder.outcome_constraint_to_sqa(outcome_constraint=constraint)
+        row.id = 123
+        row.properties = {}
+
+        decoded = self.decoder.metric_from_sqa(metric_sqa=row)
+        self.assertIs(type(decoded), OutcomeConstraint)
+        decoded = assert_is_instance(decoded, OutcomeConstraint)
+        self.assertEqual(decoded.db_id, 123)
+        self.assertEqual(dict(decoded.metric_weights), dict(constraint.metric_weights))
+        self.assertEqual(decoded.bound, constraint.bound)
+        self.assertEqual(decoded.op, constraint.op)
 
     def test_experiment_pruning_target_arm(self) -> None:
         experiment = get_experiment_with_batch_trial()
@@ -2699,7 +2738,9 @@ class SQAStoreTest(TestCase):
 
     def test_update_generation_strategy_steps(self) -> None:
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         save_experiment(experiment=experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
 
@@ -3053,6 +3094,18 @@ class SQAStoreTest(TestCase):
         with self.assertRaises(ValueError):
             create_all_tables(engine)
 
+    def test_analysis_card_ttl_ddl_has_no_server_default(self) -> None:
+        self.assertIsNone(SQAAnalysisCard.__table__.c.ttl_timestamp.server_default)
+        for dialect_mod in (sqlite, postgresql, mysql):
+            with self.subTest(dialect=dialect_mod.__name__):
+                ddl = str(
+                    CreateTable(SQAAnalysisCard.__table__).compile(
+                        dialect=dialect_mod.dialect()
+                    )
+                )
+                self.assertIn("ttl_timestamp BIGINT NOT NULL", ddl)
+                self.assertNotIn("DEFAULT", ddl)
+
     def test_analysis_card(self) -> None:
         test_df = pd.DataFrame(
             columns=["a", "b"],
@@ -3178,7 +3231,9 @@ class SQAStoreTest(TestCase):
     def test_delete_generation_strategy(self) -> None:
         # GIVEN an experiment with a generation strategy
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         generation_strategy.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
@@ -3186,8 +3241,8 @@ class SQAStoreTest(TestCase):
         # AND GIVEN another experiment with a generation strategy
         experiment2 = get_branin_experiment()
         experiment2.name = "experiment2"
-        generation_strategy2 = choose_generation_strategy_legacy(
-            experiment2.search_space
+        generation_strategy2 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
         )
         generation_strategy2.experiment = experiment2
         save_experiment(experiment2)
@@ -3210,7 +3265,9 @@ class SQAStoreTest(TestCase):
     def test_delete_generation_strategy_max_gs_to_delete(self) -> None:
         # GIVEN an experiment with a generation strategy
         experiment = get_branin_experiment()
-        generation_strategy = choose_generation_strategy_legacy(experiment.search_space)
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         generation_strategy.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=generation_strategy)
@@ -3231,7 +3288,9 @@ class SQAStoreTest(TestCase):
 
     def test_load_latest_generation_strategy_when_multiple_exist(self) -> None:
         experiment = get_branin_experiment()
-        gs1 = choose_generation_strategy_legacy(experiment.search_space)
+        gs1 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         gs1.experiment = experiment
         save_experiment(experiment)
         save_generation_strategy(generation_strategy=gs1)
@@ -3241,7 +3300,9 @@ class SQAStoreTest(TestCase):
         )
 
         # create a second generation strategy for the experiment
-        gs2 = choose_generation_strategy_legacy(experiment.search_space)
+        gs2 = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
+        )
         gs2._name = "second_gs"
         gs2.experiment = experiment
         save_generation_strategy(generation_strategy=gs2)

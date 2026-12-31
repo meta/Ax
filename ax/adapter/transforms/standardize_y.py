@@ -164,7 +164,7 @@ class StandardizeY(Transform):
                 raise ValueError(
                     f"StandardizeY transform does not support relative constraint {c}"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 c_sigs = c.metric_signatures
                 self._check_metrics_available(c_sigs, context="constraint")
 
@@ -235,7 +235,7 @@ class StandardizeY(Transform):
                 raise ValueError(
                     f"StandardizeY transform does not support relative constraint {c}"
                 )
-            if len(c.metric_names) > 1:
+            if c.is_scalarized:
                 raise ValueError("ScalarizedOutcomeConstraint not supported")
             c_sig = c.metric_signatures[0]
             new_bound = float(c.bound * self.Ystd[c_sig] + self.Ymean[c_sig])

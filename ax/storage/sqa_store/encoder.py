@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import dataclasses
 from enum import Enum
@@ -39,7 +38,7 @@ from ax.core.optimization_config import (
     OptimizationConfig,
     PreferenceOptimizationConfig,
 )
-from ax.core.outcome_constraint import OutcomeConstraint, ScalarizedOutcomeConstraint
+from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.parameter import (
     ChoiceParameter,
     DerivedParameter,
@@ -696,10 +695,7 @@ class Encoder:
         experiment_metrics: dict[str, Metric] | None = None,
     ) -> SQAMetric:
         """Convert Ax OutcomeConstraint to SQLAlchemy."""
-        if (
-            isinstance(outcome_constraint, ScalarizedOutcomeConstraint)
-            or len(outcome_constraint.metric_names) > 1
-        ):
+        if outcome_constraint.is_scalarized:
             return self.scalarized_outcome_constraint_to_sqa(
                 outcome_constraint=outcome_constraint,
                 experiment_metrics=experiment_metrics,
@@ -769,11 +765,6 @@ class Encoder:
                 )
             )
 
-        parent_properties = (
-            {}
-            if isinstance(outcome_constraint, ScalarizedOutcomeConstraint)
-            else {"expression": outcome_constraint.expression}
-        )
         parent_metric_cls = cast(SQAMetric, self.config.class_to_sqa_class[Metric])
         parent_metric = parent_metric_cls(  # pyre-ignore[29]: `SQAMetric` not a func.
             id=outcome_constraint.db_id,
@@ -784,7 +775,7 @@ class Encoder:
             bound=outcome_constraint.bound,
             op=outcome_constraint.op,
             relative=outcome_constraint.relative,
-            properties=parent_properties,
+            properties={"expression": outcome_constraint.expression},
             scalarized_outcome_constraint_children_metrics=children_metrics,
         )
         return parent_metric
@@ -1183,7 +1174,9 @@ class Encoder:
         # pyre-fixme[29]: `SQAData` is not a function.
         return data_class(
             id=data.db_id,
-            data_json=data.full_df.to_json(),
+            # pandas' default double_precision (10 decimals) zeroes small floats;
+            # 15 is its maximum.
+            data_json=data.full_df.to_json(double_precision=15),
             time_created=timestamp,
             trial_index=trial_index,
             structure_metadata_json=json.dumps(

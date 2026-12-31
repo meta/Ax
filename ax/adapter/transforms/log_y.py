@@ -42,10 +42,9 @@ logger: Logger = get_logger(__name__)
 class LogY(Transform):
     """Apply (natural) log-transform to Y.
 
-    This essentially means that we are model the observations as log-normally
-    distributed. If `config` specifies `match_ci_width=True`, use a matching
-    procedure based on the width of the CIs, otherwise (the default), use the
-    delta method,
+    By default, match the first two moments of a log-normal observation to
+    those of its underlying normal distribution. Set ``match_ci_width=True``
+    to match the width of the transformed confidence interval instead.
 
     Transform is applied only for the metrics specified in the transform config.
     Transform is done in-place.
@@ -72,7 +71,8 @@ class LogY(Transform):
             assert_is_instance(m, str)
             for m in list(assert_is_instance(self.config.get("metrics", []), Iterable))
         ]
-        if self.config.get("match_ci_width", False):
+        self._match_ci_width = self.config.get("match_ci_width", False)
+        if self._match_ci_width:
             # perform moment-matching to compute variance that results in a CI
             # of same width as the when transforming the moments
             self._transform: T_MATCH_CI_WIDTH = lambda m, v: match_ci_width(
@@ -85,6 +85,26 @@ class LogY(Transform):
             self._transform = lognorm_to_norm
             self._untransform = norm_to_lognorm
 
+    def _check_scalarized_constraint(
+        self,
+        c: OutcomeConstraint,
+        *,
+        untransform: bool = False,
+    ) -> None:
+        """Raise if a scalarized constraint involves any log-transformed metric."""
+        intersection = set(c.metric_signatures) & set(self.metric_signatures)
+        if not intersection:
+            return
+        if untransform:
+            raise ValueError(
+                f"LogY cannot untransform scalarized outcome constraint "
+                f"involving metric(s) {intersection}."
+            )
+        raise NotImplementedError(
+            f"LogY cannot be used for metric(s) {intersection} "
+            "that are part of a scalarized outcome constraint."
+        )
+
     def transform_optimization_config(
         self,
         optimization_config: OptimizationConfig,
@@ -93,6 +113,10 @@ class LogY(Transform):
     ) -> OptimizationConfig:
         new_outcome_constraints = []
         for c in optimization_config.outcome_constraints:
+            if c.is_scalarized:
+                self._check_scalarized_constraint(c)
+                new_outcome_constraints.append(c)
+                continue
             sig = c.metric_signatures[0]
             if sig in self.metric_signatures:
                 base_str = (
@@ -126,6 +150,10 @@ class LogY(Transform):
         if isinstance(optimization_config, MultiObjectiveOptimizationConfig):
             new_thresholds = []
             for c in optimization_config.objective_thresholds:
+                if c.is_scalarized:
+                    self._check_scalarized_constraint(c)
+                    new_thresholds.append(c)
+                    continue
                 sig = c.metric_signatures[0]
                 if sig in self.metric_signatures:
                     base_str = (
@@ -221,6 +249,10 @@ class LogY(Transform):
     ) -> list[OutcomeConstraint]:
         result = []
         for c in outcome_constraints:
+            if c.is_scalarized:
+                self._check_scalarized_constraint(c, untransform=True)
+                result.append(c)
+                continue
             sig = c.metric_signatures[0]
             if sig in self.metric_signatures:
                 if c.relative:
@@ -248,16 +280,59 @@ class LogY(Transform):
             return experiment_data
         obs_data = experiment_data.observation_data
         for metric in self.metric_signatures:
-            means = obs_data["mean", metric]
-            variances = obs_data["sem", metric] ** 2
-            transformed_means, transformed_variances = self._transform(
-                means.values, variances.values
-            )
+            means = obs_data["mean", metric].to_numpy()
+            sems = obs_data["sem", metric].to_numpy()
+            if self._match_ci_width:
+                transformed_means, transformed_sems = match_ci_width(
+                    mean=means, sem=sems, variance=None, transform=np.log
+                )
+            else:
+                transformed_means, transformed_sems = _lognorm_to_norm_sem(means, sems)
             obs_data["mean", metric] = transformed_means
-            obs_data["sem", metric] = np.sqrt(transformed_variances)
+            obs_data["sem", metric] = transformed_sems
         return ExperimentData(
             arm_data=experiment_data.arm_data, observation_data=obs_data
         )
+
+
+def _normal_moments(
+    log_mean: npt.NDArray,
+    log_relative_variance: npt.NDArray,
+) -> tuple[npt.NDArray, npt.NDArray]:
+    """Compute normal moments without materializing variance / mean**2."""
+    # logaddexp(0, x) evaluates log(1 + exp(x)) without losing small
+    # relative variances to rounding or overflowing for large ones.
+    # Zero noise corresponds to x = -inf. Missing noise should give the
+    # same mean adjustment as zero noise, but retain a NaN variance.
+    missing = np.isnan(log_relative_variance)
+    with np.errstate(under="ignore"):
+        variance = np.logaddexp(0.0, np.where(missing, -np.inf, log_relative_variance))
+        normal_mean = log_mean - 0.5 * variance
+    return normal_mean, np.where(missing, np.nan, variance)
+
+
+def _lognorm_to_norm_sem(
+    mean: npt.NDArray,
+    sem: npt.NDArray,
+) -> tuple[npt.NDArray, npt.NDArray]:
+    """Transform experiment data without squaring the original SEM."""
+    log_mean = np.log(mean)
+    with np.errstate(divide="ignore"):
+        log_ratio = np.log(sem) - log_mean
+    normal_mean, variance = _normal_moments(log_mean, 2 * log_ratio)
+
+    # When the variance becomes subnormal, taking its square root can
+    # lose precision or give zero for a representable SEM. At this scale
+    # sqrt(log1p(r**2)) rounds to r, where r = sem / mean.
+    normal_sem = np.sqrt(variance)
+    with np.errstate(under="ignore"):
+        np.divide(
+            sem,
+            mean,
+            out=normal_sem,
+            where=variance < np.finfo(variance.dtype).tiny,
+        )
+    return normal_mean, normal_sem
 
 
 def lognorm_to_norm(
@@ -276,9 +351,11 @@ def lognorm_to_norm(
     mean as if the observation noise was zero. This can be inaccurate when the
     unknown observation noise is large.
     """
-    var_n = np.log(1 + var_ln / (mu_ln**2))
-    mu_n = np.log(mu_ln) - 0.5 * np.nan_to_num(var_n, nan=0.0)
-    return mu_n, var_n
+    log_mean = np.log(mu_ln)
+    # log(0) = -inf represents a deterministic observation.
+    with np.errstate(divide="ignore"):
+        log_relative_variance = np.log(var_ln) - 2 * log_mean
+    return _normal_moments(log_mean, log_relative_variance)
 
 
 def norm_to_lognorm(
@@ -296,7 +373,21 @@ def norm_to_lognorm(
     mean as if the observation noise was zero. This can be inaccurate when the
     unknown observation noise is large.
     """
-    b = mu_n + 0.5 * np.nan_to_num(var_n, nan=0.0)
-    mu_ln = np.exp(b)
-    var_ln = (np.exp(var_n) - 1) * np.exp(2 * b)
-    return mu_ln, var_ln
+    missing = np.isnan(var_n)
+    variance = np.where(missing, 0.0, var_n)
+    # A subnormal variance can lose a bit when halved for the mean.
+    # Keep the full variance for the second moment below.
+    with np.errstate(under="ignore"):
+        correction = 0.5 * variance
+    mu_ln = np.exp(mu_n + correction)
+
+    # Rearrange the variance as
+    #   (1 - exp(-v)) * exp(2 * (mu + v)).
+    # expm1 preserves small v. Combining the factors in log space keeps
+    # the product finite even when the exponential alone would overflow.
+    # For v = 0 the log factor is -inf, giving exactly zero variance.
+    # expm1 can signal underflow for subnormal v even when the final variance is normal.
+    with np.errstate(divide="ignore", under="ignore"):
+        log_factor = np.log(-np.expm1(-variance))
+    var_ln = np.exp(log_factor + 2 * (mu_n + variance))
+    return mu_ln, np.where(missing, np.nan, var_ln)

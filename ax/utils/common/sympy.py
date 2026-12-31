@@ -23,15 +23,25 @@ def extract_coefficient_dict_from_inequality(
     coefficients as a dictionary. This is useful for parsing parameter and outcome
     constraints.
     """
+    return extract_coefficient_dict_from_sanitized_inequality(
+        sanitize_name(inequality_str, sanitize_parens=True),
+        original_expression=inequality_str,
+    )
+
+
+def extract_coefficient_dict_from_sanitized_inequality(
+    sanitized_inequality: str, *, original_expression: str
+) -> dict[Symbol, float]:
+    """Extract inequality coefficients after the caller applies Ax name sanitization."""
     # Parse the constraint string into a SymPy inequality
     try:
-        inequality = sympify(sanitize_name(inequality_str, sanitize_parens=True))
+        inequality = sympify(sanitized_inequality)
     except SympifyError:
-        raise UserInputError(f"Expected an inequality, found {inequality_str}")
+        raise UserInputError(f"Expected an inequality, found {original_expression}")
 
     # Check the SymPy object is a valid inequality
     if not isinstance(inequality, GreaterThan | LessThan):
-        raise UserInputError(f"Expected an inequality, found {inequality_str}")
+        raise UserInputError(f"Expected an inequality, found {original_expression}")
 
     # Move all terms to the left side of the inequality and invert if necessary to
     # enforce a less-than relationship

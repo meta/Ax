@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from ax.benchmark.problems.synthetic.bandit import get_bandit_problem, get_baseline
 from ax.utils.common.testutils import TestCase

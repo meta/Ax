@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 import pathlib
 from collections.abc import Callable
@@ -168,7 +167,6 @@ from ax.storage.json_store.encoders import (
     range_parameter_to_dict,
     runner_to_dict,
     scalarized_objective_to_dict,
-    scalarized_outcome_constraint_to_dict,
     search_space_to_dict,
     surrogate_to_dict,
     threshold_early_stopping_strategy_to_dict,
@@ -268,7 +266,6 @@ CORE_ENCODER_REGISTRY: dict[type[Any], Callable[[Any], dict[str, Any]]] = {
     OptimizationConfig: optimization_config_to_dict,
     OrEarlyStoppingStrategy: logical_early_stopping_strategy_to_dict,
     OutcomeConstraint: outcome_constraint_to_dict,
-    ScalarizedOutcomeConstraint: scalarized_outcome_constraint_to_dict,
     ParameterConstraint: parameter_constraint_to_dict,
     pathlib.Path: pathlib_to_dict,
     pathlib.PurePath: pathlib_to_dict,

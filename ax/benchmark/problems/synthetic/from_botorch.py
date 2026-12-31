@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 """
 Functions that create ``BenchmarkProblem``s based on BoTorch test functions.
@@ -176,15 +175,17 @@ def create_problem_from_botorch(
             same result ``n_steps`` times (before IID noise is added).
 
     Example:
-        >>> from ax.benchmark.benchmark_problem import create_problem_from_botorch
+        >>> from ax.benchmark.problems.synthetic.from_botorch import (
+        ...     create_problem_from_botorch,
+        ... )
         >>> from botorch.test_functions.synthetic import Branin
         >>> problem = create_problem_from_botorch(
-        ...    test_problem_class=Branin,
-        ...    test_problem_kwargs={},
-        ...    noise_std=0.1,
-        ...    num_trials=10,
-        ...    observe_noise_sd=True,
-        ...    step_runtime_function=lambda params: 1 / params["fidelity"],
+        ...     test_problem_class=Branin,
+        ...     test_problem_kwargs={},
+        ...     noise_std=0.1,
+        ...     num_trials=10,
+        ...     observe_noise_sd=True,
+        ...     step_runtime_function=lambda params: 1.0,
         ... )
     """
     if isinstance(test_problem_class, str):

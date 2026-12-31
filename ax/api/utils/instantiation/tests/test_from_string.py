@@ -135,18 +135,25 @@ class TestFromString(TestCase):
                 self.assertEqual(
                     config.outcome_constraints[0].metric_weights, [("a", 1)]
                 )
-            config = optimization_config_from_string(
-                objective_str=objective, outcome_constraint_strs=["a + 2 * b <= 1.0"]
-            )
-            self.assertFalse(config.outcome_constraints[0].relative)
-            self.assertCountEqual(
-                config.outcome_constraints[0].metric_weights, [("a", 1), ("b", 2)]
-            )
+            for metric in ("b", "baseline_b"):
+                config = optimization_config_from_string(
+                    objective_str=objective,
+                    outcome_constraint_strs=[f"a + 2 * {metric} <= 1.0"],
+                )
+                self.assertFalse(config.outcome_constraints[0].relative)
+                self.assertCountEqual(
+                    config.outcome_constraints[0].metric_weights,
+                    [("a", 1), (metric, 2)],
+                )
 
     def test_objective_constraint_on_single_objective_raises(self) -> None:
-        with self.assertRaisesRegex(
-            UserInputError, "Outcome constraints may not be placed"
-        ):
-            optimization_config_from_string(
-                objective_str="ne", outcome_constraint_strs=["ne >= 0"]
-            )
+        for constraint_str in ("ne >= 0", "qps + ne >= 0"):
+            with (
+                self.subTest(constraint_str=constraint_str),
+                self.assertRaisesRegex(
+                    UserInputError, "Outcome constraints may not be placed"
+                ),
+            ):
+                optimization_config_from_string(
+                    objective_str="ne", outcome_constraint_strs=[constraint_str]
+                )

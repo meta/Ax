@@ -58,57 +58,60 @@ try:
 
         .. code-block:: python
 
-        def trainer_component(
-            x1: int,
-            x2: float,
-            trial_idx: int,
-            tracker_base: str,
-            x3: float,
-            x4: str) -> spec.AppDef:
-            # ... implementation omitted for brevity ...
-            pass
+            def trainer_component(
+                x1: int,
+                x2: float,
+                trial_idx: int,
+                tracker_base: str,
+                x3: float,
+                x4: str,
+            ) -> spec.AppDef:
+                # ... implementation omitted for brevity ...
+                pass
 
         The experiment should be set up as:
 
         .. code-block:: python
 
-        parameters=[
-        {
-            "name": "x1",
-            "value_type": "int",
-            # ... other options...
-        },
-        {
-            "name": "x2",
-            "value_type": "float",
-            # ... other options...
-        }
-        ]
+            parameters = [
+                {
+                    "name": "x1",
+                    "value_type": "int",
+                    # ... other options...
+                },
+                {
+                    "name": "x2",
+                    "value_type": "float",
+                    # ... other options...
+                },
+            ]
 
         And the rest of the arguments can be set as:
 
         .. code-block:: python
 
-        TorchXRunner(
-            tracker_base="s3://foo/bar",
-            component=trainer_component,
-            # trial_idx and tracker_base args passed automatically
-            # if the function signature declares those args
-            component_const_params={"x3": 1.2, "x4": "barbaz"})
+            TorchXRunner(
+                tracker_base="s3://foo/bar",
+                component=trainer_component,
+                # trial_idx and tracker_base args passed automatically
+                # if the function signature declares those args
+                component_const_params={"x3": 1.2, "x4": "barbaz"},
+            )
 
         Running the experiment as set up above results in each trial running:
 
         .. code-block:: python
 
-        appdef = trainer_component(
-                    x1=trial.params["x1"],
-                    x2=trial.params["x2"],
-                    trial_idx=trial.index,
-                    tracker_base="s3://foo/bar",
-                    x3=1.2,
-                    x4="barbaz")
+            appdef = trainer_component(
+                x1=trial.params["x1"],
+                x2=trial.params["x2"],
+                trial_idx=trial.index,
+                tracker_base="s3://foo/bar",
+                x3=1.2,
+                x4="barbaz",
+            )
 
-        torchx.runner.get_runner().run(appdef, ...)
+            torchx.runner.get_runner().run(appdef, ...)
 
         """
 

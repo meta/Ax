@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from ax.analysis.plotly.bandit_rollout import BanditRollout
 from ax.analysis.plotly.utils import STALE_FAIL_REASON

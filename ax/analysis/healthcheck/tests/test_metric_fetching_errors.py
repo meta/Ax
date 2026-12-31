@@ -3,7 +3,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from collections.abc import Iterable
 from datetime import datetime, timedelta
@@ -12,10 +11,11 @@ from typing import Any
 import pandas as pd
 from ax.analysis.healthcheck.healthcheck_analysis import HealthcheckStatus
 from ax.analysis.healthcheck.metric_fetching_errors import MetricFetchingErrorsAnalysis
+from ax.api.utils.generation_strategy_dispatch import choose_generation_strategy
+from ax.api.utils.structs import GenerationStrategyDispatchStruct
 from ax.core.base_trial import BaseTrial
 from ax.core.data import Data
 from ax.core.metric import Metric, MetricFetchE, MetricFetchResult
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.orchestration.orchestrator import Orchestrator, OrchestratorOptions
 from ax.utils.common.result import Err, Ok
 from ax.utils.common.testutils import TestCase
@@ -120,8 +120,10 @@ class TestMetricFetchingErrors(TestCase):
         # AND GIVEN that experiment has tried to fetch data through the orchestrator
         orchestrator = Orchestrator(
             experiment=exp,
-            generation_strategy=choose_generation_strategy_legacy(
-                search_space=exp.search_space
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(
+                    method="random_search", initialize_with_center=False
+                ),
             ),
             options=OrchestratorOptions(),
         )
@@ -182,8 +184,10 @@ class TestMetricFetchingErrors(TestCase):
         # AND GIVEN that experiment has tried to fetch data through the orchestrator
         orchestrator = Orchestrator(
             experiment=exp,
-            generation_strategy=choose_generation_strategy_legacy(
-                search_space=exp.search_space
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(
+                    method="random_search", initialize_with_center=False
+                ),
             ),
             options=OrchestratorOptions(),
         )
@@ -240,8 +244,10 @@ class TestMetricFetchingErrors(TestCase):
         # AND GIVEN that experiment has tried to fetch data through the orchestrator
         orchestrator = Orchestrator(
             experiment=exp,
-            generation_strategy=choose_generation_strategy_legacy(
-                search_space=exp.search_space
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(
+                    method="random_search", initialize_with_center=False
+                ),
             ),
             options=OrchestratorOptions(),
         )
@@ -265,8 +271,10 @@ class TestMetricFetchingErrors(TestCase):
 
         orchestrator = Orchestrator(
             experiment=exp,
-            generation_strategy=choose_generation_strategy_legacy(
-                search_space=exp.search_space
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(
+                    method="random_search", initialize_with_center=False
+                ),
             ),
             options=OrchestratorOptions(),
         )
@@ -290,8 +298,10 @@ class TestMetricFetchingErrors(TestCase):
 
         orchestrator = Orchestrator(
             experiment=exp,
-            generation_strategy=choose_generation_strategy_legacy(
-                search_space=exp.search_space
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(
+                    method="random_search", initialize_with_center=False
+                ),
             ),
             options=OrchestratorOptions(),
         )

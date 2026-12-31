@@ -120,6 +120,7 @@ class Result(Generic[T, E], ABC):
         pass
 
     @abstractmethod
+    # pyrefly: ignore [invalid-variance]
     def unwrap_or_else(self, op: Callable[[E], T]) -> T:
         """Returns the contained Ok value or computes it from a Callable."""
 
@@ -184,6 +185,7 @@ class Ok(Generic[T, E], Result[T, E]):
     def unwrap_or(self, default: U) -> T | U:
         return self._value
 
+    # pyrefly: ignore [invalid-variance]
     def unwrap_or_else(self, op: Callable[[E], T]) -> T:
         return self._value
 
@@ -244,6 +246,7 @@ class Err(Generic[T, E], Result[T, E]):
     def unwrap_or(self, default: U) -> T | U:
         return default
 
+    # pyrefly: ignore [invalid-variance]
     def unwrap_or_else(self, op: Callable[[E], T]) -> T:
         return op(self._value)
 

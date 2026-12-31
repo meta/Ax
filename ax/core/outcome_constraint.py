@@ -4,7 +4,6 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-# pyre-strict
 
 from __future__ import annotations
 
@@ -17,10 +16,10 @@ from ax.core.metric import Metric
 from ax.core.types import ComparisonOp
 from ax.exceptions.core import UserInputError
 from ax.utils.common.base import SortableBase
-from ax.utils.common.string_utils import unsanitize_name
+from ax.utils.common.string_utils import sanitize_name, unsanitize_name
 from ax.utils.common.sympy import (
     build_constraint_expression_str,
-    extract_coefficient_dict_from_inequality,
+    extract_coefficient_dict_from_sanitized_inequality,
 )
 
 
@@ -39,10 +38,22 @@ class OutcomeConstraint(SortableBase):
 
     Examples::
 
-        OutcomeConstraint(expression="qps >= 700")
-        OutcomeConstraint(expression="loss <= 0.5")
-        OutcomeConstraint(expression="2*m1 + 3*m2 <= 10")
-        OutcomeConstraint(expression="latency <= 0.95 * baseline", )
+        OutcomeConstraint(
+            expression="qps >= 700",
+            metric_name_to_signature={"qps": "qps"},
+        )
+        OutcomeConstraint(
+            expression="loss <= 0.5",
+            metric_name_to_signature={"loss": "loss"},
+        )
+        OutcomeConstraint(
+            expression="2*m1 + 3*m2 <= 10",
+            metric_name_to_signature={"m1": "m1", "m2": "m2"},
+        )
+        OutcomeConstraint(
+            expression="latency <= 0.95 * baseline",
+            metric_name_to_signature={"latency": "latency"},
+        )
 
     Attributes:
         expression: The expression string defining this constraint.
@@ -163,6 +174,11 @@ class OutcomeConstraint(SortableBase):
         return [name for name, _ in self._parsed[0]]
 
     @property
+    def is_scalarized(self) -> bool:
+        """True if this constraint is a linear combination of multiple metrics."""
+        return len(self.metric_names) > 1
+
+    @property
     def metric_name_to_signature(self) -> dict[str, str]:
         """Mapping from metric names to their canonical signatures.
 
@@ -199,6 +215,11 @@ class OutcomeConstraint(SortableBase):
         """
         mapping = self.metric_name_to_signature
         return [(mapping[name], w) for name, w in self._parsed[0]]
+
+    @property
+    def metric_name_to_weight(self) -> dict[str, float]:
+        """Mapping from metric names to their scalarization weights."""
+        return dict(self._parsed[0])
 
     @property
     def op(self) -> ComparisonOp:
@@ -249,7 +270,10 @@ class ObjectiveThreshold(OutcomeConstraint):
         # Old
         ObjectiveThreshold(metric=m, bound=0.5, relative=False)
         # New
-        OutcomeConstraint(expression="m >= 0.5", relative=False)
+        OutcomeConstraint(
+            expression="m >= 0.5",
+            metric_name_to_signature={"m": "m"},
+        )
     """
 
     def __init__(
@@ -305,66 +329,36 @@ class ObjectiveThreshold(OutcomeConstraint):
         return f"ObjectiveThreshold({self._expression_str})"
 
 
-class ScalarizedOutcomeConstraint(OutcomeConstraint):
-    """*Deprecated.* Use ``OutcomeConstraint`` with a scalarized expression.
+def ScalarizedOutcomeConstraint(
+    metrics: list[Metric],
+    op: ComparisonOp,
+    bound: float,
+    relative: bool = True,
+    weights: list[float] | None = None,
+) -> OutcomeConstraint:
+    """Deprecated constructor for an expression-backed weighted constraint."""
+    warnings.warn(
+        "ScalarizedOutcomeConstraint is deprecated. Use OutcomeConstraint "
+        "with a scalarized expression instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    if not metrics:
+        raise UserInputError("At least one metric is required")
+    if weights is None:
+        weights = [1.0 / len(metrics)] * len(metrics)
+    elif len(weights) != len(metrics):
+        raise ValueError("Length of weights must equal length of metrics")
 
-    Example::
-
-        # Old
-        ScalarizedOutcomeConstraint(
-            metrics=[m1, m2], op=ComparisonOp.LEQ, bound=10,
-            weights=[2.0, 3.0],
-        )
-        # New
-        OutcomeConstraint(expression="2.0*m1 + 3.0*m2 <= 10", relative=False)
-    """
-
-    def __init__(
-        self,
-        metrics: list[Metric],
-        op: ComparisonOp,
-        bound: float,
-        relative: bool = True,
-        weights: list[float] | None = None,
-    ) -> None:
-        warnings.warn(
-            "ScalarizedOutcomeConstraint is deprecated. Use OutcomeConstraint "
-            "with a scalarized expression instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        if weights is None:
-            weights = [1.0 / len(metrics)] * len(metrics)
-        elif len(weights) != len(metrics):
-            raise ValueError("Length of weights must equal length of metrics")
-
-        metric_weights = [(m.name, w) for m, w in zip(metrics, weights)]
-        expression = build_constraint_expression_str(
-            metric_weights=metric_weights,
+    return OutcomeConstraint(
+        expression=build_constraint_expression_str(
+            metric_weights=[(metric.name, w) for metric, w in zip(metrics, weights)],
             op=_op_to_str(op),
             bound=float(bound),
             relative=relative,
-        )
-        super().__init__(
-            expression=expression,
-            relative=relative,
-            metric_name_to_signature={m.name: m.signature for m in metrics},
-        )
-
-    @property
-    def weights(self) -> list[float]:
-        """Get the scalarization weights, derived from the expression."""
-        return [w for _, w in self.metric_weights]
-
-    def clone(self) -> ScalarizedOutcomeConstraint:
-        """Create a copy of this ScalarizedOutcomeConstraint."""
-        cloned = ScalarizedOutcomeConstraint.__new__(ScalarizedOutcomeConstraint)
-        cloned._expression_str = self._expression_str
-        cloned._metric_name_to_signature = self._metric_name_to_signature
-        return cloned
-
-    def __repr__(self) -> str:
-        return f"ScalarizedOutcomeConstraint({self._expression_str})"
+        ),
+        metric_name_to_signature={metric.name: metric.signature for metric in metrics},
+    )
 
 
 def _op_to_str(op: ComparisonOp) -> str:
@@ -392,26 +386,30 @@ def _parse_constraint_expression(
             the bound's value will be ``(1 + bound / 100.0) * baseline``.
         * Whether the bound is relative to the status-quo arm.
     """
-    # Step 1: Detect and strip "baseline" before sympy parsing.
-    # This avoids sympy's direction-dependent normalization affecting the
-    # coefficient sign of the baseline term.
-    is_relative = False
-    if "baseline" in expression_str:
-        is_relative = True
-        # Try to strip "* baseline" (with optional whitespace)
-        cleaned = re.sub(r"\s*\*\s*baseline\b", "", expression_str)
-        if cleaned != expression_str:
-            expression_str = cleaned
-        else:
-            # Standalone "baseline" (no multiplier) means multiplier = 1
-            expression_str = re.sub(r"\bbaseline\b", "1", expression_str)
+    # Ax's sanitizer turns metric names into identifiers before we look for the
+    # reserved baseline identifier.
+    sanitized = sanitize_name(expression_str, sanitize_parens=True)
+    baseline_token = r"\bbaseline\b"
+    sanitized, baseline_count = re.subn(baseline_token, "1", sanitized)
+    is_relative = baseline_count > 0
+    if (
+        is_relative
+        and len(re.findall(baseline_token, expression_str)) == baseline_count
+    ):
+        # Preserve how the sanitizer interprets metric names when the baseline
+        # multiplier is removed before sanitization.
+        rewritten, n_stripped = re.subn(
+            rf"\s*\*\s*{baseline_token}", "", expression_str
+        )
+        if not n_stripped:
+            rewritten = re.sub(baseline_token, "1", expression_str)
+        sanitized = sanitize_name(rewritten, sanitize_parens=True)
 
-    # Step 2: Parse with sympy (no baseline symbol)
-    coefficient_dict = extract_coefficient_dict_from_inequality(
-        inequality_str=expression_str
+    coefficient_dict = extract_coefficient_dict_from_sanitized_inequality(
+        sanitized, original_expression=expression_str
     )
 
-    # Step 3: Extract metrics and bound
+    # Extract metrics and bound.
     constraint_dict: dict[str, float] = {}
     bound = 0.0
     for term, coefficient in coefficient_dict.items():
@@ -425,7 +423,7 @@ def _parse_constraint_expression(
                 f"Only linear outcome constraints are supported, found {expression_str}"
             )
 
-    # Step 4: Normalize and convert multiplier -> percentage for relative
+    # Normalize the bound and convert relative multipliers to percentages.
     if len(constraint_dict) == 1:
         term, coefficient = next(iter(constraint_dict.items()))
         bound = bound / coefficient + 0.0  # +0.0 normalizes -0.0 to 0.0

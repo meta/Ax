@@ -23,6 +23,7 @@ from ax.adapter.base import Adapter
 from ax.core.base_trial import BaseTrial
 from ax.core.experiment import Experiment
 from ax.core.generator_run import GeneratorRun
+from ax.core.map_metric import MapMetric
 from ax.core.metric import Metric, MetricFetchE, MetricFetchResult
 from ax.core.multi_type_experiment import (
     filter_trials_by_type,
@@ -590,7 +591,7 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
         Example:
             >>> trials_info = {"n_completed": None}
             >>>
-            >>> def write_n_trials(orchestrator:Orchestrator) -> None:
+            >>> def write_n_trials(orchestrator: Orchestrator) -> None:
             ...     trials_info["n_completed"] = len(orchestrator.experiment.trials)
             >>>
             >>> orchestrator.run_n_trials(
@@ -638,7 +639,7 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
         Example:
             >>> trials_info = {"n_completed": None}
             >>>
-            >>> def write_n_trials(orchestrator:Orchestrator) -> None:
+            >>> def write_n_trials(orchestrator: Orchestrator) -> None:
             ...     trials_info["n_completed"] = len(orchestrator.experiment.trials)
             >>>
             >>> orchestrator.run_all_trials(
@@ -1225,7 +1226,9 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
 
                 if is_infeasible:
                     constraint_descriptions = [
-                        f"{c.metric_names[0]} {c.op.name} {c.bound}"
+                        c.expression
+                        if c.is_scalarized
+                        else f"{c.metric_names[0]} {c.op.name} {c.bound}"
                         for c in optimization_config.outcome_constraints
                     ]
                     error_msg = (
@@ -2038,7 +2041,8 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
 
     def _validate_runner_and_implemented_metrics(self, experiment: Experiment) -> None:
         """Ensure that the experiment specifies runner and metrics; check that metrics
-        are not base ``Metric``-s, which do not implement fetching logic.
+        are not base ``Metric``-s or ``MapMetric``-s, which do not implement fetching
+        logic.
         """
         # this will raise an exception if no runner is set on the experiment
         self.runner
@@ -2052,7 +2056,9 @@ class Orchestrator(WithDBSettingsBase, BestPointMixin):
                 "with implemented fetching logic."
             )
             base_metrics = {
-                m_name for m_name, m in experiment.metrics.items() if type(m) is Metric
+                m_name
+                for m_name, m in experiment.metrics.items()
+                if type(m) in (Metric, MapMetric)
             }
             if base_metrics:
                 msg += f" Metrics {base_metrics} do not implement fetching logic."

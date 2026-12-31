@@ -1044,6 +1044,39 @@ class TestClient(TestCase):
             ),
         )
 
+    def test_run_trials_without_configured_metrics(self) -> None:
+        client = Client()
+
+        client.configure_experiment(
+            parameters=[
+                RangeParameterConfig(name="x1", parameter_type="float", bounds=(-1, 1)),
+            ],
+            name="foo",
+        )
+        client.configure_optimization(objective="foo", outcome_constraints=["bar >= 0"])
+        client.configure_runner(runner=DummyRunner())
+
+        with self.assertRaisesRegex(
+            UnsupportedError, "do not implement fetching logic"
+        ) as cm:
+            client.run_trials(max_trials=2)
+        self.assertIn("'foo'", str(cm.exception))
+        self.assertIn("'bar'", str(cm.exception))
+        self.assertEqual(len(client._experiment.trials), 0)
+
+        client.configure_metrics(metrics=[DummyMetric(name="foo")])
+        with self.assertRaisesRegex(
+            UnsupportedError, "Metrics {'bar'} do not implement fetching logic"
+        ):
+            client.run_trials(max_trials=2)
+        self.assertEqual(len(client._experiment.trials), 0)
+
+        client.configure_metrics(metrics=[DummyMetric(name="bar")])
+        client.run_trials(max_trials=2)
+        self.assertEqual(
+            len(client._experiment.trials_by_status[TrialStatus.COMPLETED]), 2
+        )
+
     def test_get_next_trials_then_run_trials(self) -> None:
         client = Client()
 

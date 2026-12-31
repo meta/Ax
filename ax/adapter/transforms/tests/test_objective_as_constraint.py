@@ -8,13 +8,17 @@
 
 from copy import deepcopy
 
+import pandas as pd
 from ax.adapter.base import Adapter
 from ax.adapter.data_utils import (
     DataLoaderConfig,
     ExperimentData,
     extract_experiment_data,
 )
-from ax.adapter.transforms.objective_as_constraint import ObjectiveAsConstraint
+from ax.adapter.transforms.objective_as_constraint import (
+    _is_point_feasible,
+    ObjectiveAsConstraint,
+)
 from ax.core.arm import Arm
 from ax.core.experiment import Experiment
 from ax.core.metric import Metric
@@ -23,11 +27,7 @@ from ax.core.optimization_config import (
     MultiObjectiveOptimizationConfig,
     OptimizationConfig,
 )
-from ax.core.outcome_constraint import (
-    ObjectiveThreshold,
-    OutcomeConstraint,
-    ScalarizedOutcomeConstraint,
-)
+from ax.core.outcome_constraint import ObjectiveThreshold, OutcomeConstraint
 from ax.core.parameter import ParameterType, RangeParameter
 from ax.core.search_space import SearchSpace
 from ax.core.types import ComparisonOp
@@ -499,9 +499,7 @@ class ObjectiveAsConstraintScalarizedObjectiveTest(TestCase):
         self.assertEqual(len(transformed.outcome_constraints), 2)
 
         scalarized_constraints = [
-            c
-            for c in transformed.outcome_constraints
-            if isinstance(c, ScalarizedOutcomeConstraint)
+            c for c in transformed.outcome_constraints if c.is_scalarized
         ]
         self.assertEqual(len(scalarized_constraints), 1)
         sc = scalarized_constraints[0]
@@ -533,9 +531,7 @@ class ObjectiveAsConstraintScalarizedObjectiveTest(TestCase):
         transformed = t.transform_optimization_config(opt_config, adapter)
 
         scalarized_constraints = [
-            c
-            for c in transformed.outcome_constraints
-            if isinstance(c, ScalarizedOutcomeConstraint)
+            c for c in transformed.outcome_constraints if c.is_scalarized
         ]
         self.assertEqual(len(scalarized_constraints), 1)
         sc = scalarized_constraints[0]
@@ -569,9 +565,7 @@ class ObjectiveAsConstraintScalarizedObjectiveTest(TestCase):
         transformed = t.transform_optimization_config(opt_config, adapter)
 
         scalarized_constraints = [
-            c
-            for c in transformed.outcome_constraints
-            if isinstance(c, ScalarizedOutcomeConstraint)
+            c for c in transformed.outcome_constraints if c.is_scalarized
         ]
         self.assertEqual(len(scalarized_constraints), 1)
         sc = scalarized_constraints[0]
@@ -604,9 +598,7 @@ class ObjectiveAsConstraintScalarizedObjectiveTest(TestCase):
         self.assertEqual(len(transformed.outcome_constraints), 2)
 
         scalarized_constraints = [
-            c
-            for c in transformed.outcome_constraints
-            if isinstance(c, ScalarizedOutcomeConstraint)
+            c for c in transformed.outcome_constraints if c.is_scalarized
         ]
         self.assertEqual(len(scalarized_constraints), 1)
         sc = scalarized_constraints[0]
@@ -634,11 +626,61 @@ class ObjectiveAsConstraintScalarizedObjectiveTest(TestCase):
         transformed = t.transform_optimization_config(opt_config, adapter)
         self.assertEqual(len(transformed.outcome_constraints), 2)
 
-        untransformed = t.untransform_outcome_constraints(
-            outcome_constraints=transformed.outcome_constraints,
+        # Include a distinct multi-metric constraint AND a separate user
+        # constraint with the same expression as the auto-added one to verify
+        # untransform strips only the exact constraint it added.
+        added_copy = transformed.outcome_constraints[-1].clone()
+        existing_weighted_constraint = OutcomeConstraint(
+            expression="m1 + m3 <= 100",
+            metric_name_to_signature={"m1": "m1", "m3": "m3"},
         )
-        self.assertEqual(len(untransformed), 1)
+        untransformed = t.untransform_outcome_constraints(
+            outcome_constraints=[
+                *transformed.outcome_constraints,
+                added_copy,
+                existing_weighted_constraint,
+            ],
+        )
+        self.assertEqual(len(untransformed), 3)
         self.assertEqual(untransformed[0].metric_names[0], "m3")
+        self.assertIs(untransformed[1], added_copy)
+        self.assertIs(untransformed[2], existing_weighted_constraint)
+
+        # Fallback when the added constraint was cloned by a downstream transform:
+        # strips at most one matching copy and preserves other constraints.
+        second_copy = added_copy.clone()
+        untransformed_cloned = t.untransform_outcome_constraints(
+            outcome_constraints=[
+                transformed.outcome_constraints[0],
+                added_copy,
+                second_copy,
+                existing_weighted_constraint,
+            ],
+        )
+        self.assertEqual(len(untransformed_cloned), 3)
+        self.assertIs(untransformed_cloned[1], second_copy)
+        self.assertIs(untransformed_cloned[2], existing_weighted_constraint)
+
+    def test_is_point_feasible_scalarized_constraint(self) -> None:
+        """_is_point_feasible evaluates weighted sums for multi-metric constraints."""
+        constraint = OutcomeConstraint(
+            expression="2 * m1 - m2 <= 5.0",
+            metric_name_to_signature={"m1": "m1", "m2": "m2"},
+        )
+        # 2 * 3.0 - 2.0 = 4.0 <= 5.0 -> feasible.
+        feasible_row = pd.Series(
+            [3.0, 2.0],
+            index=pd.MultiIndex.from_tuples([("mean", "m1"), ("mean", "m2")]),
+        )
+        self.assertTrue(_is_point_feasible(row=feasible_row, constraints=[constraint]))
+        # 2 * 4.0 - 2.0 = 6.0 > 5.0 -> infeasible.
+        infeasible_row = pd.Series(
+            [4.0, 2.0],
+            index=pd.MultiIndex.from_tuples([("mean", "m1"), ("mean", "m2")]),
+        )
+        self.assertFalse(
+            _is_point_feasible(row=infeasible_row, constraints=[constraint])
+        )
 
     def test_scalarized_objective_no_op_when_feasible(self) -> None:
         """Test no-op with ScalarizedObjective when feasible points exist."""

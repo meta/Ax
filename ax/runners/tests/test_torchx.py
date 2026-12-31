@@ -10,6 +10,8 @@ import os
 import shutil
 import tempfile
 
+from ax.api.utils.generation_strategy_dispatch import choose_generation_strategy
+from ax.api.utils.structs import GenerationStrategyDispatchStruct
 from ax.core import (
     BatchTrial,
     Experiment,
@@ -20,7 +22,6 @@ from ax.core import (
     RangeParameter,
     SearchSpace,
 )
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
 from ax.metrics.torchx import TorchXMetric
 from ax.orchestration.orchestrator import (
     FailureRateExceededError,
@@ -89,10 +90,8 @@ class TorchXRunnerTest(TestCase):
 
         orchestrator = Orchestrator(
             experiment=experiment,
-            generation_strategy=(
-                choose_generation_strategy_legacy(
-                    search_space=experiment.search_space,
-                )
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
             ),
             options=OrchestratorOptions(),
         )
@@ -120,10 +119,8 @@ class TorchXRunnerTest(TestCase):
         )
         orchestrator = Orchestrator(
             experiment=experiment,
-            generation_strategy=(
-                choose_generation_strategy_legacy(
-                    search_space=experiment.search_space,
-                )
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
             ),
             options=OrchestratorOptions(),
         )
@@ -135,11 +132,11 @@ class TorchXRunnerTest(TestCase):
     def test_run_experiment_locally_in_batches(self) -> None:
         """Runs optimization over k x n rounds of k parallel trials.
 
-        This asks Ax to run up to max_parallelism_cap trials in parallel by
+        This asks Ax to run up to max_pending_trials trials in parallel by
         submitting them to the Orchestrator at the same time.
 
         NOTE:
-            * setting max_parallelism_cap in generation_strategy
+            * setting max_pending_trials in Orchestrator options
             * setting run_trials_in_batches in Orchestrator options
             * setting total_trials = parallelism * rounds
 
@@ -159,14 +156,13 @@ class TorchXRunnerTest(TestCase):
 
         orchestrator = Orchestrator(
             experiment=experiment,
-            generation_strategy=(
-                choose_generation_strategy_legacy(
-                    search_space=experiment.search_space,
-                    max_parallelism_cap=parallelism,
-                )
+            generation_strategy=choose_generation_strategy(
+                struct=GenerationStrategyDispatchStruct(initialize_with_center=False),
             ),
             options=OrchestratorOptions(
-                run_trials_in_batches=True, total_trials=(parallelism * rounds)
+                run_trials_in_batches=True,
+                max_pending_trials=parallelism,
+                total_trials=parallelism * rounds,
             ),
         )
 

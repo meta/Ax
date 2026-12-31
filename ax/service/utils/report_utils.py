@@ -1110,9 +1110,12 @@ def get_figure_and_callback(
             and optimization will proceed.
 
     Example:
-        >>> def _plot(orchestrator:Orchestrator):
-        >>>     standard_plots = get_standard_plots(orchestrator.experiment)
-        >>>     return standard_plots[0]
+        >>> def _plot(orchestrator: Orchestrator):
+        ...     standard_plots = get_standard_plots(
+        ...         experiment=orchestrator.experiment,
+        ...         model=orchestrator.generation_strategy.adapter,
+        ...     )
+        ...     return standard_plots[0]
         >>>
         >>> fig, callback = get_figure_and_callback(_plot)
     """
