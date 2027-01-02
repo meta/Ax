@@ -68,6 +68,7 @@ export default {
         'recipes/scalarized-objective',
         'recipes/outcome-constraints',
         'recipes/influence-gs-choice',
+        'recipes/predict-outcomes',
       ],
     },
   ],
